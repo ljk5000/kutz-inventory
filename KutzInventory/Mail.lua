@@ -11,7 +11,10 @@
 --   total      the server's count of mails (it can hold more than the client lists)
 --   at         when a read last changed what is saved (also updated.mail)
 -- Never calls GetInboxText (it marks the mail read), TakeInboxItem, TakeInboxMoney, ReturnInboxItem or DeleteInboxItem:
--- reading changes nothing in the mailbox. A read the client has not answered in full saves nothing.
+-- reading changes nothing in the mailbox. A read the client has not answered in full saves nothing; a mail already past
+-- its expiry (days left below 0) is left out. link is the short form "|cffRRGGBB|Hitem:<id>|h[Name]|h|r" (no suffix or
+-- level). The same mail read again with its items' names not loaded yet (a cold item cache after a restart) keeps the
+-- saved name, link, icon and quality of each item that is the same item in the same place.
 
 local ADDON, ns = ...
 
@@ -62,6 +65,14 @@ local function Own(sender, realm)
     return false
 end
 
+local function Short(link)                     -- "|cffRRGGBB|Hitem:<id>|h[Name]|h|r", or nil
+    if type(link) ~= "string" then return nil end
+    local colour, id = link:match("|c[fF][fF](%x%x%x%x%x%x)"), link:match("|Hitem:(%d+)")
+    local name = link:match("|h%[([^%]|]+)%]|h")
+    if not (colour and id and name) or #name > 120 then return nil end
+    return "|cff" .. colour:lower() .. "|Hitem:" .. id .. "|h[" .. name .. "]|h|r"
+end
+
 local function Kind(i, sender, realm)
     local invoice = Plain(Try(GetInboxInvoiceInfo, i))
     if invoice == "seller" or invoice == "seller_temp_invoice" then return "sold" end
@@ -83,7 +94,7 @@ local function Items(i, expected)
             name = Plain(name)
             local q = Int(quality, 0)
             icon = Plain(icon)
-            items[#items + 1] = { id = id, link = link, name = type(name) == "string" and name ~= "" and name or nil,
+            items[#items + 1] = { id = id, link = Short(link), name = type(name) == "string" and name ~= "" and name or nil,
                                   count = count, quality = q, icon = (type(icon) == "number" or type(icon) == "string") and icon or nil }
         end
     end
@@ -108,19 +119,21 @@ local function ReadInbox(now, realm)
     for i = 1, math.min(shown, MAX_MAILS) do
         local _, _, sender, _, money, cod, daysLeft, itemCount = Try(GetInboxHeaderInfo, i)
         daysLeft = Plain(daysLeft)
-        if type(daysLeft) ~= "number" or daysLeft < 0 or daysLeft > 400 then return nil end
-        local items = Items(i, itemCount)
-        if not items then return nil end
-        local canDelete = Plain(Try(InboxItemCanDelete, i))
-        cod = Plain(cod)
-        list[#list + 1] = {
-            expiresAt = math.floor((now + daysLeft * DAY) / HOUR + 0.5) * HOUR,
-            returns = canDelete == false or nil,
-            kind = Kind(i, sender, realm),
-            cod = type(cod) == "number" and cod > 0 or nil,
-            money = Int(money, 1),
-            items = items,
-        }
+        if type(daysLeft) ~= "number" or daysLeft > 400 then return nil end
+        if daysLeft >= 0 then                      -- below 0: expired, about to go; left out
+            local items = Items(i, itemCount)
+            if not items then return nil end
+            local canDelete = Plain(Try(InboxItemCanDelete, i))
+            cod = Plain(cod)
+            list[#list + 1] = {
+                expiresAt = math.floor((now + daysLeft * DAY) / HOUR + 0.5) * HOUR,
+                returns = canDelete == false or nil,
+                kind = Kind(i, sender, realm),
+                cod = type(cod) == "number" and cod > 0 or nil,
+                money = Int(money, 1),
+                items = items,
+            }
+        end
     end
     return list, total
 end
@@ -146,6 +159,15 @@ Read = Safely(function()
                and math.abs(o.expiresAt - m.expiresAt) <= JITTER and Signature(o) == sig then
                 used[n] = true
                 m.expiresAt = o.expiresAt
+                for j, it in ipairs(m.items) do      -- names not loaded yet: the saved ones of the same item stay
+                    local was = o.items[j]
+                    if type(was) == "table" and was.id == it.id then
+                        if it.name == nil then it.name = was.name end
+                        if it.link == nil then it.link = was.link end
+                        if it.icon == nil then it.icon = was.icon end
+                        if it.quality == nil then it.quality = was.quality end
+                    end
+                end
                 break
             end
         end

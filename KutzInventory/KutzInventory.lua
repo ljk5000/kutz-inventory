@@ -366,6 +366,9 @@ end
 
 local function RestoreForgotten(guid)
     if type(db.forgotten) ~= "table" or type(guid) ~= "string" then return nil end
+    for _, c in pairs(db.chars) do                -- a live record already has this GUID: it is the one; the other stays aside
+        if type(c) == "table" and c.guid == guid then return nil end
+    end
     local keys = {}
     for key, c in pairs(db.forgotten) do
         if type(c) == "table" and c.guid == guid and db.chars[key] == nil then keys[#keys + 1] = key end
@@ -387,7 +390,7 @@ local function CharacterKey()
     if type(guid) ~= "string" or guid == "" then error("Cannot select character without player GUID") end
     local base = given .. "-" .. realm
     local old = db.chars[base] or (type(db.forgotten) == "table" and db.forgotten[base]) or nil
-    if old and old.guid == guid then return base end
+    if old and old.guid == guid and db.chars[base] == old then return base end
     -- Find an existing disambiguated key before claiming even an empty/legacy base key. Surnames can change.
     local found
     local prefix, suffix = given .. "-", "-" .. realm

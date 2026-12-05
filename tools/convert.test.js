@@ -1352,7 +1352,7 @@ test("legacyChallenges 3.16.0: per-character Legacy challenges, sanitized, sorte
 
 test("3.17.0: mail, lockouts, cooldowns and firstSeen, sanitized and bounded; absent when not recorded; 2.x omits them", () => {
   const { validateExport } = require("./validate_export");
-  const L = "|cffffffff|Hitem:2589::::::::24:::::::|h[Linen Cloth]|h|r";
+  const L = "|cffffffff|Hitem:2589|h[Linen Cloth]|h|r";
   const mail = convert.exportMail({ at: 1762905300, total: 4, sender: "Someone", list: [
     { expiresAt: 1764370800, kind: "sold", money: 500, sender: "Auction House", subject: "Sold", codAmount: 99, items: [] },
     { expiresAt: 1764370800, kind: "stolen", cod: "yes", returns: 1, money: 0,
@@ -1370,6 +1370,11 @@ test("3.17.0: mail, lockouts, cooldowns and firstSeen, sanitized and bounded; ab
   assert.equal(convert.exportMail({ at: 0, list: [] }), undefined);
   assert.equal(convert.exportMail({ at: 1, list: Array.from({ length: 60 }, () => ({ expiresAt: 5, items: [] })) }).list.length, 50);
   assert.deepEqual(convert.exportMail({ at: 7, list: {} }), { at: 7, list: [] }, "an empty box is kept");
+  const links = convert.exportMail({ at: 1, list: [{ expiresAt: 5, items: [
+    { id: 2589, count: 1, link: "|cffffffff|Hitem:2589::::::::24:::::::|h[Linen Cloth]|h|r" },
+    { id: 2590, count: 1, link: L }, { id: 2589, count: 1, link: L + "x" }] }] });
+  assert.deepEqual(links.list[0].items, [{ id: 2589, count: 1 }, { id: 2590, count: 1 }, { id: 2589, count: 1 }],
+    "a mail item's link only in the short form of its own id, as obsLink takes it");
 
   const lockouts = convert.exportLockouts({ at: 1762904000, list: [
     { name: "Molten Core", map: 409, difficulty: 9, raid: true, resetAt: 1763000000, killed: 12, total: 10,

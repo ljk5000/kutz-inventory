@@ -44,16 +44,16 @@ r = node([tool("check_legacy_challenges.js")]);
 report("Legacy challenges: login read, saved only when changed, 30 s limit, never in combat, set 61 once started, guarded answers, /kinv scan and checkpoint, a client without the functions",
     r.ok && /^OK/m.test(r.out) && !/^FAIL/m.test(r.out), r.out);
 r = node([tool("check_mail.js")]);
-report("mailbox: read only while open, nothing that changes mail called (nor GetInboxText), no sender, subject or COD amount, kinds, returns, stable expiry, incomplete reads save nothing, caps, export",
+report("mailbox: read only while open, nothing that changes mail called (nor GetInboxText), no sender, subject or COD amount, kinds, returns, stable expiry, incomplete reads save nothing, expired mails left out, a cold item cache keeps names, short links, caps, export",
     r.ok && /^OK/m.test(r.out) && !/^FAIL/m.test(r.out), r.out);
 r = node([tool("check_lockouts.js")]);
-report("saved instances: asked after login and kills, read on the game's answer, stable reset times, incomplete answers save nothing, bosses all or none, caps, export",
+report("saved instances: asked after login and kills, read on the game's answer once asked, stable reset times, incomplete answers save nothing, expired entries left out, bosses all or none (kept when not answered), an idle relog rewrites nothing, caps, export",
     r.ok && /^OK/m.test(r.out) && !/^FAIL/m.test(r.out), r.out);
 r = node([tool("check_cooldowns.js")]);
-report("profession cooldowns: own window only, ready only from the window, casts and the Salt Shaker, 0 / impossible / secret answers change nothing, stable times, export",
+report("profession cooldowns: own window and its own recipes only, ready only from the window and never beside a busy group member, casts (player only) and the Salt Shaker, lengths only from a cast or use and never rewritten, 0 / impossible / secret answers change nothing, stable times, export",
     r.ok && /^OK/m.test(r.out) && !/^FAIL/m.test(r.out), r.out);
 r = node([tool("check_forget.js")]);
-report("/kinv forget and firstSeen: confirm, never the character played, set aside not deleted, undo, key stays taken, shared recipes kept, its GUID brings it back, export leaves it out; firstSeen earliest",
+report("/kinv forget and firstSeen: confirm, never the character played, set aside not deleted, undo, key stays taken, shared recipes kept, its GUID brings it back (not over a live record), confirm takes the name, export leaves it out; firstSeen earliest",
     r.ok && /^OK/m.test(r.out) && !/^FAIL/m.test(r.out), r.out);
 r = node([tool("check_character_identity.js")]);
 report("same-name characters: GUID ownership, stable keys, isolated data and export", r.ok && /^OK/m.test(r.out), r.out);

@@ -116,7 +116,7 @@ Always on: parses your own system “You create” loot lines, including conjure
 | `/kinv raid <string>` | Add/update a tracked raid |
 | `/kinv raid clear <CODE>` | Remove that local tracked raid and its events |
 | `/kinv forget` | List the character records (numbered) and the ones set aside (1.24.0) |
-| `/kinv forget <number or name>` | Say what forgetting that record does; add `confirm` to set it aside (not the character you are playing). The next upload no longer carries it; logging in on it brings it back |
+| `/kinv forget <number or name>` | Say what forgetting that record does; `/kinv forget <name> confirm` sets it aside (the name typed out, not a number; not the character you are playing). The next upload no longer carries it; logging in on it brings it back |
 | `/kinv forget undo <name>` | Bring a set-aside record back |
 | `/kinv track` | Observation status (events kept, NPCs held); aliases: `track status`, `track drops`, `track drops status` |
 | `/kinv track drops on` | Enable observations (`drops yes` is also accepted) |

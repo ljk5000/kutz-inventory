@@ -36,6 +36,8 @@ print = function(m) printed[#printed + 1] = tostring(m) end
 CreateFrame = function()
   local f = setmetatable({ events = {}, scripts = {} }, { __index = function() return function() end end })
   f.RegisterEvent = function(self, e) self.events[e] = true return true end
+  -- NO_UNIT_EVENTS = true: a client without RegisterUnitEvent's unit filter (the call errors)
+  f.RegisterUnitEvent = function(self, e, ...) if NO_UNIT_EVENTS then error("RegisterUnitEvent: not in this client") end self.events[e] = { ... } return true end
   f.UnregisterEvent = function(self, e) self.events[e] = nil end
   f.SetScript = function(self, n, fn) self.scripts[n] = fn end
   frames[#frames + 1] = f
@@ -56,9 +58,13 @@ function advance(amount)
 end
 function emit(e, ...)
   for _, f in ipairs(frames) do
-    if f.events[e] and f.scripts.OnEvent then f.scripts.OnEvent(f, e, ...) end
+    local reg, unit, pass = f.events[e], ..., true
+    if type(reg) == "table" then pass = false; for _, u in ipairs(reg) do if u == unit then pass = true end end end
+    if reg and pass and f.scripts.OnEvent then f.scripts.OnEvent(f, e, ...) end
   end
 end
+-- the units an event is registered for with RegisterUnitEvent (a list), or nil
+function unitsFor(e) for _, f in ipairs(frames) do if type(f.events[e]) == "table" then return f.events[e] end end end
 hooksecurefunc = function() end
 SlashCmdList = {}
 function kinv(msg) SlashCmdList.KUTZINVENTORY(msg) end

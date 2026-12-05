@@ -5,7 +5,9 @@
 --   readyAt   time() when it is ready again. Absent: the profession window's own cooldown call (with the window open)
 --             said this learned recipe has none. Nothing else ever removes it: a spell or item cooldown call that
 --             answers 0 may only not know, so it changes nothing.
---   duration  the cooldown's full length in seconds, when a spell or item cooldown call gave it
+--   duration  the cooldown's full length in seconds, only from a reading taken as it began (the spell cooldown read
+--             after your own cast, the Salt Shaker's after its use, at most 2 minutes in); never rewritten once saved,
+--             because a reading after login can give the time left as the length
 --   group     the client's shared cooldown category (SpellCategories, build 70938): one transmute puts them all on cooldown
 --   at        when a read last changed what is saved (also updated.cooldowns)
 -- An entry appears only once the game has been asked about it: a recipe of the list below (or any learned recipe whose
@@ -16,7 +18,10 @@
 -- or changes profession, the tracked ones after each craft); C_Spell.GetSpellCooldown (or GetSpellCooldown) for tracked
 -- spells 8 s after login and after you cast one; C_Container.GetItemCooldown for the Salt Shaker after login and on
 -- BAG_UPDATE_COOLDOWN. Spell and item cooldowns start on GetTime(); they become time() here, and a result that cannot be
--- (more left than the whole cooldown, or none) is dropped. A new reading within 5 minutes of the saved time keeps it.
+-- (more left than the whole cooldown, a start at or below 0, or none) is dropped: a cooldown started before the PC was
+-- restarted is seen only through the profession window. A new reading within 5 minutes of the saved time keeps it.
+-- The profession window answers only for its own recipes (GetAllRecipeIDs): another profession's recipe is never read
+-- through it. In one window read, a shared cooldown group with a member on cooldown marks no member ready.
 
 local ADDON, ns = ...
 
@@ -77,6 +82,12 @@ local function Left(start, duration)
     return left, math.floor(duration + 0.5)
 end
 
+-- the full length, when this reading was taken as the cooldown began (asked for by a cast or a use); else nil
+local FRESH = 120
+local function Full(fresh, left, full)
+    if fresh and left and full and full - left <= FRESH then return full end
+end
+
 -- changes = { { spellId | itemId, name, profession, group, duration, readyAt | ready = true }, ... }: merged into the
 -- saved list; saved only when something differs
 local function Store(me, changes)
@@ -98,7 +109,7 @@ local function Store(me, changes)
         end
         e.name = c.name or e.name
         e.profession = c.profession or e.profession
-        e.duration = c.duration or e.duration
+        if c.duration and not e.duration then e.duration = c.duration end   -- never rewritten
         if c.group then e.group = c.group end
         if c.ready then e.readyAt = nil
         elseif c.readyAt and not (type(e.readyAt) == "number" and math.abs(e.readyAt - c.readyAt) <= JITTER) then
@@ -122,7 +133,7 @@ local function SpellName(id)
 end
 
 -- one spell's cooldown from the spell cooldown call: a change, or nil
-local function SpellReading(id, now)
+local function SpellReading(id, now, fresh)
     local start, duration
     if C_Spell and C_Spell.GetSpellCooldown then
         local info = Try(C_Spell.GetSpellCooldown, id)
@@ -132,11 +143,12 @@ local function SpellReading(id, now)
     end
     local left, full = Left(start, duration)
     if not left then return nil end
-    return { spellId = id, name = SpellName(id), group = SPELLS[id] or nil, duration = full, readyAt = now + math.floor(left + 0.5) }
+    return { spellId = id, name = SpellName(id), group = SPELLS[id] or nil, duration = Full(fresh, left, full),
+             readyAt = now + math.floor(left + 0.5) }
 end
 
--- tracked spells this character has (saved entries) plus the ones named
-local function ReadSpells(extra)
+-- tracked spells this character has (saved entries) plus the ones named; cast: the spell just cast (its length counts)
+local function ReadSpells(extra, cast)
     local me = Me()
     if not me then return end
     local now, changes, seen = time(), {}, {}
@@ -146,14 +158,15 @@ local function ReadSpells(extra)
     for _, id in ipairs(ids) do
         if not seen[id] then
             seen[id] = true
-            local c = SpellReading(id, now)
+            local c = SpellReading(id, now, id == cast)
             if c then changes[#changes + 1] = c end
         end
     end
     if #changes > 0 then Store(me, changes) end
 end
 
-local function ReadItems()
+local loginAt = nil
+local function ReadItems(fresh)
     local me = Me()
     if not me then return end
     local now, changes = time(), {}
@@ -166,7 +179,9 @@ local function ReadItems()
             local left, full = Left(start, duration)
             if left then
                 local name = C_Item and C_Item.GetItemNameByID and Text(Try(C_Item.GetItemNameByID, id)) or Text(Try(GetItemInfo, id))
-                changes[#changes + 1] = { itemId = id, name = name, profession = profession, duration = full, readyAt = now + math.floor(left + 0.5) }
+                fresh = fresh and loginAt and GetTime() - loginAt > 60   -- not the burst after login
+                changes[#changes + 1] = { itemId = id, name = name, profession = profession, duration = Full(fresh, left, full),
+                                          readyAt = now + math.floor(left + 0.5) }
             end
         end
     end
@@ -182,17 +197,21 @@ local function ReadWindow(all)
     if T.IsTradeSkillReady and not Try(T.IsTradeSkillReady) then return end
     local prof = Try(T.GetBaseProfessionInfo)
     local profession = type(prof) == "table" and Text(prof.professionName) or nil
-    local ids = {}
-    if all then
-        ids = Try(T.GetAllRecipeIDs) or {}
-    else
+    -- this window's own recipes: the only ids it is asked about (it may answer for others too, wrongly)
+    local own = Try(T.GetAllRecipeIDs)
+    if type(own) ~= "table" then return end
+    local inWindow, ids = {}, {}
+    for _, id in ipairs(own) do
+        id = Plain(id)
+        if type(id) == "number" then inWindow[id] = true; if all then ids[#ids + 1] = id end end
+    end
+    if not all then
         for id in pairs(SPELLS) do ids[#ids + 1] = id end
         for _, e in ipairs(Saved(me)) do if type(e) == "table" and type(e.spellId) == "number" then ids[#ids + 1] = e.spellId end end
     end
     local now, changes, seen = time(), {}, {}
-    for _, id in ipairs(type(ids) == "table" and ids or {}) do
-        id = Plain(id)
-        if type(id) == "number" and not seen[id] then
+    for _, id in ipairs(ids) do
+        if inWindow[id] and not seen[id] then
             seen[id] = true
             local info = Try(T.GetRecipeInfo, id)
             if type(info) == "table" and Plain(info.learned) == true then
@@ -209,7 +228,12 @@ local function ReadWindow(all)
             end
         end
     end
-    if #changes > 0 then Store(me, changes) end
+    -- a shared group with a member on cooldown in this read: no member of it is ready (the others are left as saved)
+    local busy = {}
+    for _, c in ipairs(changes) do if c.group and c.readyAt then busy[c.group] = true end end
+    local kept = {}
+    for _, c in ipairs(changes) do if not (c.ready and c.group and busy[c.group]) then kept[#kept + 1] = c end end
+    if #kept > 0 then Store(me, kept) end
 end
 
 local waiting = {}
@@ -221,6 +245,7 @@ end
 
 local handlers = {}
 function handlers.PLAYER_LOGIN()
+    loginAt = GetTime()
     Soon("login", 8, function() ReadSpells(); ReadItems() end)
 end
 function handlers.TRADE_SKILL_SHOW() windowOpen = true; Soon("all", 2, function() ReadWindow(true) end) end
@@ -234,17 +259,21 @@ function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
     local me = Me()
     if not me or not Tracked(me, spellId) then return end
     Soon("cast" .. spellId, 2, function()
-        ReadSpells({ spellId })
+        ReadSpells({ spellId }, spellId)
         if windowOpen then ReadWindow(false) end
     end)
 end
-function handlers.BAG_UPDATE_COOLDOWN() Soon("items", 2, ReadItems) end
+function handlers.BAG_UPDATE_COOLDOWN() Soon("items", 2, function() ReadItems(true) end) end
 handlers.PLAYER_LEAVING_WORLD = handlers.TRADE_SKILL_CLOSE
 
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "TRADE_SKILL_SHOW", "TRADE_SKILL_DATA_SOURCE_CHANGED", "NEW_RECIPE_LEARNED", "TRADE_SKILL_CLOSE",
-                     "TRADE_SKILL_LIST_UPDATE", "UNIT_SPELLCAST_SUCCEEDED", "BAG_UPDATE_COOLDOWN", "PLAYER_LEAVING_WORLD" }) do
+                     "TRADE_SKILL_LIST_UPDATE", "BAG_UPDATE_COOLDOWN", "PLAYER_LEAVING_WORLD" }) do
     pcall(ev.RegisterEvent, ev, e)              -- an event this client lacks is simply skipped
+end
+-- only the player's casts where the client can filter them (the handler checks the unit either way)
+if not (type(ev.RegisterUnitEvent) == "function" and pcall(ev.RegisterUnitEvent, ev, "UNIT_SPELLCAST_SUCCEEDED", "player")) then
+    pcall(ev.RegisterEvent, ev, "UNIT_SPELLCAST_SUCCEEDED")
 end
 ev:SetScript("OnEvent", function(_, event, ...)
     local h = handlers[event]
