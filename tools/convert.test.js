@@ -66,7 +66,7 @@ test("convert.js loads as a browser script with no Node globals and defines only
   for (const fn of ["parseSavedVariables", "buildAll", "toFormat3", "auctionScans", "convertSavedVariables", "plain"]) {
     assert.equal(typeof k[fn], "function", fn);
   }
-  assert.equal(k.SCHEMA_VERSION_3, "3.16.0");
+  assert.equal(k.SCHEMA_VERSION_3, "3.17.0");
   // and it does the whole job in there
   assert.equal(pinned(k.convertSavedVariables([LUA]).inventory), V3);
 });
@@ -743,7 +743,7 @@ test("observations 3.6.0: a quest's text rides on its accept and turn-in; only t
   assert.deepEqual(obs.events[0].text, { title: "A Title", details: "Hello, $N.", objectives: "Do it." });
   assert.deepEqual(obs.events[1].text, { completion: "Done, $N." });
   for (const e of obs.events.slice(2)) assert.ok(!("text" in e), e.id);
-  assert.equal(convert.SCHEMA_VERSION_3, "3.16.0");
+  assert.equal(convert.SCHEMA_VERSION_3, "3.17.0");
   assert.deepEqual(convert.convertSavedVariables([LUA]).inventory.observations.events[3].text,
     { title: "A Made-up Errand", details: "You look capable, $N.\n\nTake this crate to the far camp.", objectives: "Carry the crate to the far camp." });
 });
@@ -1348,4 +1348,79 @@ test("legacyChallenges 3.16.0: per-character Legacy challenges, sanitized, sorte
   const ex2 = convert.convertSavedVariables([LUA], { format: 2 }).inventory;
   ex2.characters[0].legacyChallenges = capped;
   assert.ok(validateExport(ex2).length > 0, "2.x schema refuses legacyChallenges");
+});
+
+test("3.17.0: mail, lockouts, cooldowns and firstSeen, sanitized and bounded; absent when not recorded; 2.x omits them", () => {
+  const { validateExport } = require("./validate_export");
+  const L = "|cffffffff|Hitem:2589::::::::24:::::::|h[Linen Cloth]|h|r";
+  const mail = convert.exportMail({ at: 1762905300, total: 4, sender: "Someone", list: [
+    { expiresAt: 1764370800, kind: "sold", money: 500, sender: "Auction House", subject: "Sold", codAmount: 99, items: [] },
+    { expiresAt: 1764370800, kind: "stolen", cod: "yes", returns: 1, money: 0,
+      items: [{ id: 2589, count: 2, link: L, name: "Linen|cff", quality: 1, icon: 132889, extra: 1 }, { id: 0, count: 1 }, { id: 5, count: 0 }] },
+    { expiresAt: -1, money: 900, items: [] },
+    { expiresAt: 1764370800, returns: true, cod: true, money: 300, items: Array.from({ length: 20 }, (_, i) => ({ id: i + 1, count: 1 })) },
+  ] });
+  assert.equal(mail.money, 800);
+  assert.equal(mail.total, 4);
+  assert.deepEqual(mail.list[0], { expiresAt: 1764370800, kind: "sold", money: 500, items: [] });
+  assert.deepEqual(mail.list[1], { expiresAt: 1764370800, items: [{ id: 2589, link: L, count: 2, quality: 1, icon: 132889 }] });
+  assert.equal(mail.list.length, 3);
+  assert.equal(mail.list[2].items.length, 16);
+  assert.ok(!/Someone|Auction House|Sold|99/.test(JSON.stringify(mail)), "no sender, subject or COD amount");
+  assert.equal(convert.exportMail({ at: 0, list: [] }), undefined);
+  assert.equal(convert.exportMail({ at: 1, list: Array.from({ length: 60 }, () => ({ expiresAt: 5, items: [] })) }).list.length, 50);
+  assert.deepEqual(convert.exportMail({ at: 7, list: {} }), { at: 7, list: [] }, "an empty box is kept");
+
+  const lockouts = convert.exportLockouts({ at: 1762904000, list: [
+    { name: "Molten Core", map: 409, difficulty: 9, raid: true, resetAt: 1763000000, killed: 12, total: 10,
+      bosses: [{ name: "Lucifron", killed: true }, { name: "Magmadar", killed: "no" }] },
+    { name: "Scholomance", raid: false, resetAt: 1763000000, killed: 1, total: 6, bosses: [{ name: "Rattlegore", killed: true }] },
+    { name: "No Reset", raid: true }, { name: "Bad|name", raid: true, resetAt: 1763000000 }, { name: "Raid?", raid: 1, resetAt: 1763000000 },
+  ] });
+  assert.deepEqual(lockouts, { at: 1762904000, list: [
+    { name: "Molten Core", map: 409, difficulty: 9, raid: true, resetAt: 1763000000, total: 10 },
+    { name: "Scholomance", raid: false, resetAt: 1763000000, killed: 1, total: 6, bosses: [{ name: "Rattlegore", killed: true }] },
+  ] });
+  assert.deepEqual(convert.exportLockouts({ at: 5, list: {} }), { at: 5, list: [] }, "saved to nothing is kept");
+  assert.equal(convert.exportLockouts({ at: 1, list: Array.from({ length: 40 }, (_, i) => ({ name: "D" + i, raid: false, resetAt: 9 })) }).list.length, 30);
+
+  const many = Array.from({ length: 70 }, (_, i) => ({ spellId: 70 - i, readyAt: 1762990000 }));
+  const cds = convert.exportCooldowns({ at: 1762903000, list: [{ itemId: 15846, readyAt: 1763100000, duration: 259200 }, ...many] });
+  assert.equal(cds.list.length, 60);
+  assert.deepEqual([cds.list[0].spellId, cds.list[59].spellId], [1, 60], "spells by id first; capped");
+  assert.equal(convert.exportCooldowns({ at: 1, list: [{ name: "neither" }] }), undefined, "an empty list is not exported");
+
+  const lua = `KutzInventoryDB = { chars = {
+    ["First-Realm"] = { name = "First", realm = "Realm", lastSeen = 1762905600, firstSeen = 1760000000,
+      mail = { at = 1762905300, list = { { expiresAt = 1764370800, kind = "won", items = { { id = 2589, count = 1 } } } } },
+      lockouts = { at = 1762904000, list = {} },
+      cooldowns = { at = 1762903000, list = { { spellId = 11479, readyAt = 1762990000, group = 310 } } } },
+    ["Old-Realm"] = { name = "Old", realm = "Realm", firstSeen = "yesterday", mail = { list = {} } },
+  }, forgotten = { ["Gone-Realm"] = { name = "Gone", realm = "Realm", mail = { at = 5, list = {} } } } }`;
+  const v3 = convert.convertSavedVariables([lua]).inventory;
+  const v2 = convert.convertSavedVariables([lua], { format: 2 }).inventory;
+  const by = (doc, k) => doc.characters.find((c) => c.key === k);
+  const first = by(v3, "First-Realm");
+  assert.equal(first.firstSeen, "2025-10-09T08:53:20.000Z");
+  assert.deepEqual(Object.keys(first).slice(Object.keys(first).indexOf("lastSeen"), Object.keys(first).indexOf("lastSeen") + 2), ["lastSeen", "firstSeen"]);
+  assert.deepEqual(first.mail, { at: 1762905300, list: [{ expiresAt: 1764370800, kind: "won", items: [{ id: 2589, count: 1 }] }] });
+  assert.deepEqual(first.lockouts, { at: 1762904000, list: [] });
+  assert.deepEqual(first.cooldowns, { at: 1762903000, list: [{ spellId: 11479, readyAt: 1762990000, group: 310 }] });
+  for (const k of ["firstSeen", "mail", "lockouts", "cooldowns"]) assert.ok(!(k in by(v3, "Old-Realm")), "absent: " + k);
+  assert.equal(by(v3, "Gone-Realm"), undefined, "a record set aside with /kinv forget is not exported");
+  for (const c of v2.characters) for (const k of ["firstSeen", "mail", "lockouts", "cooldowns"]) assert.ok(!(k in c), `2.x never carries ${k}`);
+  assert.deepEqual(validateExport(v3), []);
+  // the schema refuses a sender, an unknown kind and an entry with both ids
+  const bad = JSON.parse(JSON.stringify(v3));
+  by(bad, "First-Realm").mail.list[0].sender = "Someone";
+  assert.ok(validateExport(bad).length > 0);
+  const bad2 = JSON.parse(JSON.stringify(v3));
+  by(bad2, "First-Realm").mail.list[0].kind = "gift";
+  assert.ok(validateExport(bad2).length > 0);
+  const bad3 = JSON.parse(JSON.stringify(v3));
+  by(bad3, "First-Realm").cooldowns.list[0].itemId = 15846;
+  assert.ok(validateExport(bad3).length > 0);
+  const ex2 = convert.convertSavedVariables([LUA], { format: 2 }).inventory;
+  ex2.characters[0].mail = first.mail;
+  assert.ok(validateExport(ex2).length > 0, "2.x schema refuses mail");
 });

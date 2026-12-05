@@ -1,0 +1,186 @@
+-- KutzInventory / Mail (1.24.0): what waits in this character's mailbox, read while the mailbox is open.
+--
+-- chars[key].mail = { at, total, list = { mail, ... } }, the mails in the inbox's order (at most 50, what the client lists):
+--   mail = { expiresAt, returns = true|nil, kind = "sold"|"won"|"own"|nil, cod = true|nil, money = copper|nil,
+--            items = { { id, link, name, count, quality, icon }, ... } }   (at most 16 items)
+--   expiresAt  time() + days left, rounded to the hour; the same mail read again keeps its saved time when the new one
+--              is within two hours of it, so a visit with nothing changed rewrites nothing
+--   returns    the game would send it back to its sender instead of deleting it (InboxItemCanDelete is false)
+--   kind       sold / won: an auction house invoice; own: sent by one of this account file's characters. Decided in
+--              memory: no sender name, no subject and no cash-on-delivery amount is ever saved
+--   total      the server's count of mails (it can hold more than the client lists)
+--   at         when a read last changed what is saved (also updated.mail)
+-- Never calls GetInboxText (it marks the mail read), TakeInboxItem, TakeInboxMoney, ReturnInboxItem or DeleteInboxItem:
+-- reading changes nothing in the mailbox. A read the client has not answered in full saves nothing.
+
+local ADDON, ns = ...
+
+local MAX_MAILS, MAX_ITEMS = 50, 16
+local DAY, HOUR = 86400, 3600
+local JITTER = 2 * HOUR
+
+local function Plain(v)
+    if v == nil then return nil end
+    if issecretvalue and issecretvalue(v) then return nil end
+    return v
+end
+local function Try(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, a, b, c, d, e, f, g, h, i, j, k, l, m, n = pcall(fn, ...)
+    if ok then return a, b, c, d, e, f, g, h, i, j, k, l, m, n end
+end
+local function Int(v, min)
+    v = Plain(v)
+    if type(v) == "number" and v == math.floor(v) and v >= (min or 0) and v <= 2147483647 then return v end
+end
+
+local mailOpen, readAt, retried = false, nil, false
+
+local function Safely(fn)                      -- a timer's work: an error is noted, never raised
+    return function()
+        local ok, err = pcall(fn)
+        if not ok and type(KutzInventoryDB) == "table" then KutzInventoryDB.lastError = "mail: " .. tostring(err) end
+    end
+end
+
+-- a name without spaces, hyphens or apostrophes, lower case: "Example Realm" and "ExampleRealm" are the same realm
+local function Norm(s) return type(s) == "string" and (s:lower():gsub("[%s%-']", "")) or nil end
+
+-- true when sender is one of this account file's characters (set-aside ones too), on this realm or the named one
+local function Own(sender, realm)
+    sender = Plain(sender)
+    if type(sender) ~= "string" or sender == "" then return false end
+    local name, other = sender:match("^([^%-]+)%-(.+)$")
+    name = Norm(name or sender)
+    local where = Norm(other or realm)
+    local db = KutzInventoryDB
+    for _, chars in ipairs({ type(db) == "table" and db.chars, type(db) == "table" and db.forgotten }) do
+        for _, c in pairs(type(chars) == "table" and chars or {}) do
+            if type(c) == "table" and Norm(c.name) == name and Norm(c.realm) == where then return true end
+        end
+    end
+    return false
+end
+
+local function Kind(i, sender, realm)
+    local invoice = Plain(Try(GetInboxInvoiceInfo, i))
+    if invoice == "seller" or invoice == "seller_temp_invoice" then return "sold" end
+    if invoice == "buyer" then return "won" end
+    if Own(sender, realm) then return "own" end
+end
+
+-- one mail's attachments, or nil when the client has not given them all yet
+local function Items(i, expected)
+    local items = {}
+    for j = 1, MAX_ITEMS do
+        local name, itemID, icon, count, quality = Try(GetInboxItem, i, j)
+        local link = Plain(Try(GetInboxItemLink, i, j))
+        if type(link) ~= "string" or link == "" then link = nil end
+        local id = Int(itemID, 1) or (link and tonumber(link:match("item:(%d+)")))
+        if id then
+            count = Int(count, 1)
+            if not count then return nil end         -- an item without its count: not loaded yet
+            name = Plain(name)
+            local q = Int(quality, 0)
+            icon = Plain(icon)
+            items[#items + 1] = { id = id, link = link, name = type(name) == "string" and name ~= "" and name or nil,
+                                  count = count, quality = q, icon = (type(icon) == "number" or type(icon) == "string") and icon or nil }
+        end
+    end
+    expected = Plain(expected)
+    if type(expected) == "number" and #items < math.min(expected, MAX_ITEMS) then return nil end
+    if expected == true and #items == 0 then return nil end
+    return items
+end
+
+local function Signature(m)                    -- everything but the expiry
+    local parts = { tostring(m.kind), tostring(m.cod), tostring(m.returns), tostring(m.money) }
+    for _, it in ipairs(m.items) do parts[#parts + 1] = it.id .. "x" .. it.count end
+    return table.concat(parts, ",")
+end
+
+-- the inbox now, or nil when it could not be read in full
+local function ReadInbox(now, realm)
+    local shown, total = Try(GetInboxNumItems)
+    shown, total = Int(shown, 0), Int(total, 0)
+    if not shown then return nil end
+    local list = {}
+    for i = 1, math.min(shown, MAX_MAILS) do
+        local _, _, sender, _, money, cod, daysLeft, itemCount = Try(GetInboxHeaderInfo, i)
+        daysLeft = Plain(daysLeft)
+        if type(daysLeft) ~= "number" or daysLeft < 0 or daysLeft > 400 then return nil end
+        local items = Items(i, itemCount)
+        if not items then return nil end
+        local canDelete = Plain(Try(InboxItemCanDelete, i))
+        cod = Plain(cod)
+        list[#list + 1] = {
+            expiresAt = math.floor((now + daysLeft * DAY) / HOUR + 0.5) * HOUR,
+            returns = canDelete == false or nil,
+            kind = Kind(i, sender, realm),
+            cod = type(cod) == "number" and cod > 0 or nil,
+            money = Int(money, 1),
+            items = items,
+        }
+    end
+    return list, total
+end
+
+local Read
+Read = Safely(function()
+    readAt = nil
+    local me = ns.Me and ns.Me()
+    if not mailOpen or type(me) ~= "table" then return end
+    local now = time()
+    local list, total = ReadInbox(now, me.realm)
+    if not list then
+        if not retried then retried = true; C_Timer.After(2, Read) end   -- once; the next inbox update tries again
+        return
+    end
+    retried = false
+    local old = type(me.mail) == "table" and type(me.mail.list) == "table" and me.mail.list or {}
+    local used = {}
+    for _, m in ipairs(list) do                 -- the same mail read again keeps its saved expiry
+        local sig = Signature(m)
+        for n, o in ipairs(old) do
+            if not used[n] and type(o) == "table" and type(o.items) == "table" and type(o.expiresAt) == "number"
+               and math.abs(o.expiresAt - m.expiresAt) <= JITTER and Signature(o) == sig then
+                used[n] = true
+                m.expiresAt = o.expiresAt
+                break
+            end
+        end
+    end
+    local saved = type(me.mail) == "table" and me.mail or {}
+    if saved.total == total and ns.Saved and ns.Saved.Same(saved.list, list) then return end
+    me.mail = { at = now, total = total, list = list }
+    me.updated = me.updated or {}
+    me.updated.mail = now
+end)
+
+local function Want(delay)
+    if readAt then return end
+    readAt = true
+    C_Timer.After(delay or 1, Read)
+end
+
+local MAIL_INTERACTION = 17                    -- Enum.PlayerInteractionType.MailInfo
+
+local handlers = {}
+function handlers.MAIL_SHOW() mailOpen = true; retried = false end
+function handlers.MAIL_CLOSED() mailOpen = false end
+function handlers.MAIL_INBOX_UPDATE() if mailOpen then Want(1) end end
+function handlers.PLAYER_INTERACTION_MANAGER_FRAME_SHOW(kind) if kind == MAIL_INTERACTION then handlers.MAIL_SHOW() end end
+function handlers.PLAYER_INTERACTION_MANAGER_FRAME_HIDE(kind) if kind == MAIL_INTERACTION then mailOpen = false end end
+handlers.PLAYER_LEAVING_WORLD = handlers.MAIL_CLOSED
+
+local ev = CreateFrame("Frame")
+for _, e in ipairs({ "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
+                     "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_LEAVING_WORLD" }) do
+    pcall(ev.RegisterEvent, ev, e)              -- an event this client lacks is simply skipped
+end
+ev:SetScript("OnEvent", function(_, event, ...)
+    local h = handlers[event]
+    if not h then return end
+    local ok, err = pcall(h, ...)
+    if not ok and type(KutzInventoryDB) == "table" then KutzInventoryDB.lastError = "mail " .. event .. ": " .. tostring(err) end
+end)
