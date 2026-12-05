@@ -2,7 +2,8 @@
 // forget: lists, explains before doing, needs "confirm", refuses the character you are playing, sets the record aside
 // in KutzInventoryDB.forgotten (never deletes), undo brings it back (not over a record that has its key again), and the
 // three traps: the key stays taken (a new character of the same name gets another key), the shared recipe records its
-// lists name are kept (Saved.Sweep), and logging in on its GUID brings it back. The exporter leaves set-aside records
+// lists name are kept (Saved.Sweep), and logging in on its GUID brings it back, unless a live record already has that
+// GUID (that one is the character's; the set-aside one stays aside). "confirm" takes the key typed out, never a number. The exporter leaves set-aside records
 // out. firstSeen: set on a new record only, never backfilled or moved; the export keeps the earliest of two files.
 "use strict";
 const { run, script } = require("./fake_game");
@@ -31,6 +32,8 @@ clear(); kinv("forget Tester-Realm confirm")
 check(db.chars["Tester-Realm"] and not db.forgotten and said("character you are playing"), "the logged-in character is refused")
 clear(); kinv("forget 1")
 check(db.chars["Gone-Realm"] and not db.forgotten and said("Gone%-Realm confirm"), "a number explains first, moves nothing")
+clear(); kinv("forget 1 confirm")
+check(db.chars["Gone-Realm"] and not db.forgotten and said("Gone%-Realm confirm"), "a number with confirm only explains")
 clear(); kinv("forget nobody confirm")
 check(said("no record nobody"), "an unknown name")
 clear(); kinv("forgetful")
@@ -92,6 +95,18 @@ check(NS.CharacterKey() == "Gone-Realm" and db.chars["Gone-Realm"].guid == "Play
 check(db.chars["Gone-Realm"].forgottenAt == nil and db.chars["Gone-Realm"].firstSeen == nil and db.chars["Gone-Realm"].recipes, "whole, not new")
 check(said("brought it back"), "said in chat")
 ` });
+// a live record already has the forgotten GUID (the character's own, under another key): that one is used, nothing moves
+const live = script({ setup: DB + said + `
+KutzInventoryDB.forgotten = { ["Gone-Realm"] = KutzInventoryDB.chars["Gone-Realm"] }
+KutzInventoryDB.forgotten["Gone-Realm"].forgottenAt = 1650000000
+KutzInventoryDB.chars["Gone-Realm"] = nil
+KutzInventoryDB.chars["Gone-0000000D-Realm"] = { name = "Gone", realm = "Realm", guid = "Player-1-0000000D", level = 30, class = "Mage", lastSeen = 1660000000 }
+PLAYER = { name = "Gone", realm = "Realm", guid = "Player-1-0000000D", level = 31 }`, test: `
+login()
+local db = KutzInventoryDB
+check(NS.CharacterKey() == "Gone-0000000D-Realm" and db.chars["Gone-0000000D-Realm"].level == 31, "the live record is used: " .. tostring(NS.CharacterKey()))
+check(db.chars["Gone-Realm"] == nil and db.forgotten["Gone-Realm"].forgottenAt == 1650000000 and not said("brought it back"), "the set-aside one stays aside")
+` });
 // firstSeen: a new install's first character; a second login keeps it
 const fresh = script({ setup: `KutzInventoryDB = { chars = {} }`, test: `
 login()
@@ -101,9 +116,9 @@ advance(500); login()
 check(KutzInventoryDB.chars["Tester-Realm"].firstSeen == 1700000000, "a later login keeps it")
 ` });
 
-const r = run([main, sameName, legacy, back, fresh]);
+const r = run([main, sameName, legacy, back, fresh, live]);
 if (!r.ok) failed = true;
-else console.log("OK   /kinv forget: lists, explains, needs confirm, refuses you, sets aside without deleting, undo (never over a record); key stays taken (GUID and pre-GUID), Sweep keeps its shared recipes, its GUID brings it back; firstSeen only on new records");
+else console.log("OK   /kinv forget: lists, explains, needs confirm, refuses you, sets aside without deleting, undo (never over a record); key stays taken (GUID and pre-GUID), Sweep keeps its shared recipes, its GUID brings it back (not over a live record with that GUID), confirm takes the key typed out; firstSeen only on new records");
 
 if (r.ok) {
   // the set-aside record is not exported

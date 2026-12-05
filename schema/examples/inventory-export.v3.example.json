@@ -471,7 +471,7 @@
       "items": [
        {
         "id": 2589,
-        "link": "|cffffffff|Hitem:2589::::::::24:::::::|h[Linen Cloth]|h|r",
+        "link": "|cffffffff|Hitem:2589|h[Linen Cloth]|h|r",
         "name": "Linen Cloth",
         "count": 20,
         "quality": 1,

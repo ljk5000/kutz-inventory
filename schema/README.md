@@ -136,7 +136,7 @@ mail?: {                           read while the mailbox is open (private: the 
     kind?:     "sold" | "won" | "own"   GetInboxInvoiceInfo seller / buyer, or sent by another of the owner's characters
     cod?:      true                cash on delivery (the amount is never recorded)
     money?:    integer >= 1        copper on the mail
-    items: [ 0-16 of { id, count, link?, name?, quality?, icon? } ]
+    items: [ 0-16 of { id, count, link?, name?, quality?, icon? } ]   link: the item's short link only, as in observations
   } ]
 }
 lockouts?: {                       the Raid Info list (GetSavedInstanceInfo), read on UPDATE_INSTANCE_INFO
@@ -145,7 +145,7 @@ lockouts?: {                       the Raid Info list (GetSavedInstanceInfo), re
     name: string 1-120, map?: integer >= 1 (return 14), difficulty?: integer >= 0, raid: boolean,
     resetAt: integer               read time + seconds left; a re-read within 5 minutes keeps the saved value
     killed?, total?: integer >= 0  encounters done / in the instance (killed <= total)
-    bosses?: [ 1-40 of { name, killed: boolean } ]   only when every encounter answered
+    bosses?: [ 1-40 of { name, killed: boolean } ]   only when every encounter answered (or kept from the same lockout)
   } ]
 }
 cooldowns?: {                      profession cooldowns of an hour or more, and the Salt Shaker (item 15846)
@@ -155,7 +155,7 @@ cooldowns?: {                      profession cooldowns of an hour or more, and 
     name?: string, profession?: string
     readyAt?:  integer             when it can be used again; absent = your profession window said it is ready (a time
                                    that has passed also means ready)
-    duration?: integer >= 1        full cooldown in seconds, when the game said
+    duration?: integer >= 1        full cooldown in seconds, from a reading as it began (a cast or use); never rewritten
     group?:    integer >= 1        shared cooldown category (310: every transmute)
   } ]
 }

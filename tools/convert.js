@@ -1363,7 +1363,6 @@ const gameText = (v, max = 120) => {
   const s = v.trim();
   return s.length >= 1 && s.length <= max && !/[|\u0000-\u001f\u007f]/.test(s) ? s : undefined;
 };
-const itemLink = (v) => (typeof v === "string" && v.length >= 1 && v.length <= 1000 && /\|Hitem:[0-9]+/.test(v) ? v : undefined);
 
 // Mail: KutzInventoryDB.chars[key].mail = { at, total, list }. Exported as { at, total?, list: [{ expiresAt, returns?,
 // kind?, cod?, money?, items: [{ id, link?, name?, count, quality?, icon? }] }], money? (the list's money added up) }
@@ -1386,7 +1385,7 @@ function exportMail(raw) {
       const id = obsInt(it.id, 1), count = obsInt(it.count, 1);
       if (id === undefined || count === undefined) continue;
       const icon = obsInt(it.icon, 1) ?? gameText(it.icon, 200);
-      items.push(pick({ id, link: itemLink(it.link), name: gameText(it.name), count, quality: obsInt(it.quality, 0), icon }));
+      items.push(pick({ id, link: obsLink(it.link, id), name: gameText(it.name), count, quality: obsInt(it.quality, 0), icon }));
       if (items.length === MAIL_MAX_ITEMS) break;
     }
     list.push(pick({ expiresAt, returns: m.returns === true ? true : undefined, kind: MAIL_KINDS.has(m.kind) ? m.kind : undefined,

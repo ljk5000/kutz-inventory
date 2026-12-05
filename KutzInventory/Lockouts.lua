@@ -7,7 +7,9 @@
 --   resetAt    time() + the seconds the game says are left; kept as saved when a new reading is within 5 minutes of it
 --   at         when a read last changed what is saved (also updated.lockouts). list = {} means read, saved to nothing.
 -- Asks with RequestRaidInfo 5 s after login and 5 s after a boss kill; reads only on UPDATE_INSTANCE_INFO, the game's
--- answer (a count read before it means nothing). Entries the game lists but no longer locks are left out.
+-- answer, and only once this session has asked (a count read before it means nothing). Entries the game lists but no
+-- longer locks, or locks with no time left, are left out. A lockout read again whose bosses did not answer keeps the
+-- saved boss list when it is the same lockout (name, map, difficulty, reset time within 5 minutes, encounters done).
 
 local ADDON, ns = ...
 
@@ -62,7 +64,9 @@ local function ReadAll(now)
         name, reset, locked, isRaid = Text(name), Plain(reset), Plain(locked), Plain(isRaid)
         if not name then return nil end
         if locked == true then
-            if type(reset) ~= "number" or reset <= 0 or reset > MAX_RESET or type(isRaid) ~= "boolean" then return nil end
+            if type(reset) ~= "number" or reset > MAX_RESET or type(isRaid) ~= "boolean" then return nil end
+        end
+        if locked == true and reset > 0 then          -- reset <= 0: expired, still listed; left out
             local total = Int(numEncounters, 0)
             local killed = Int(progress, 0)
             if total and killed and killed > total then killed = nil end
@@ -86,6 +90,9 @@ local function Read()
             if type(o) == "table" and o.name == e.name and o.map == e.map and o.difficulty == e.difficulty
                and type(o.resetAt) == "number" and math.abs(o.resetAt - e.resetAt) <= JITTER then
                 e.resetAt = o.resetAt
+                if e.bosses == nil and type(o.bosses) == "table" and o.killed == e.killed and o.total == e.total then
+                    e.bosses = o.bosses               -- the game did not name the bosses this time
+                end
                 break
             end
         end
@@ -96,11 +103,11 @@ local function Read()
     me.updated.lockouts = now
 end
 
-local asked, reading = false, false
+local asked, reading, requested = false, false, false   -- requested: this session has asked the game
 local function Ask(delay)
     if asked or type(RequestRaidInfo) ~= "function" then return end
     asked = true
-    C_Timer.After(delay, Safely(function() asked = false; RequestRaidInfo() end))
+    C_Timer.After(delay, Safely(function() asked = false; requested = true; RequestRaidInfo() end))
 end
 
 local handlers = {}
@@ -110,7 +117,7 @@ function handlers.ENCOUNTER_END(_, _, _, _, success)
     if success == 1 or success == true then Ask(5) end
 end
 function handlers.UPDATE_INSTANCE_INFO()
-    if reading then return end
+    if reading or not requested then return end
     reading = true
     C_Timer.After(1, Safely(function() reading = false; Read() end))
 end

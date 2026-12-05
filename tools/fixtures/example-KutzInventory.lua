@@ -37,7 +37,7 @@ KutzInventoryDB = {
           { expiresAt = 1764370800, kind = "sold", money = 47500, items = {} },
           { expiresAt = 1765458000, kind = "own", items = {
             { id = 2589, count = 20, name = "Linen Cloth", quality = 1, icon = 132889,
-              link = "|cffffffff|Hitem:2589::::::::24:::::::|h[Linen Cloth]|h|r" } } },
+              link = "|cffffffff|Hitem:2589|h[Linen Cloth]|h|r" } } },
           { expiresAt = 1763182800, returns = true, cod = true, items = {
             { id = 2770, count = 10, name = "Copper Ore", quality = 1, icon = 134566 } } },
         },

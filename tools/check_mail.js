@@ -2,7 +2,9 @@
 // inbox update, debounced; nothing that changes mail is ever called (nor GetInboxText, which marks mail read), in the
 // code or at run time; no sender name, subject or cash-on-delivery amount is saved; kinds sold / won / own; returns;
 // the empty box; more than 50 mails; an expiry read again stays as saved; a read the client has not answered in full
-// saves nothing; a client without the mail functions records nothing. Then the saved file through the exporter and
+// saves nothing, but a mail already past its expiry is only left out; a cold item cache (names not loaded yet) keeps
+// the saved names, links, icons and qualities; links are kept in the short form; a mail whose first item was taken
+// lists the rest; a client without the mail functions records nothing. Then the saved file through the exporter and
 // the 3.x schema.
 "use strict";
 const { run, script, namesInCode } = require("./fake_game");
@@ -83,7 +85,7 @@ local H = 3600
 local function exp(days) return math.floor((m.at + days * 86400) / H + 0.5) * H end
 check(dump(m.list[1]) == dump({ expiresAt = exp(29.97), kind = "sold", money = 9500, items = {} }), "sold: " .. dump(m.list[1]))
 check(dump(m.list[2]) == dump({ expiresAt = exp(29.5), kind = "won", items = { { id = 4306, name = "Silk Cloth", count = 20, quality = 1,
-  icon = 104306, link = "|cffffffff|Hitem:4306::::::::60:::::::|h[Silk Cloth]|h|r" } } }), "won: " .. dump(m.list[2]))
+  icon = 104306, link = "|cffffffff|Hitem:4306|h[Silk Cloth]|h|r" } } }), "won (the link in the short form): " .. dump(m.list[2]))
 check(m.list[3].kind == "own" and #m.list[3].items == 2 and m.list[3].items[2].count == 7, "from an alt: own, two items")
 check(m.list[4].kind == "own" and m.list[4].money == 50, "a set-aside alt with a realm in its name is still own")
 check(m.list[5].kind == nil and m.list[5].cod == true and m.list[5].returns == true and m.list[5].money == nil, "stranger: no kind, cod flag, returns")
@@ -106,11 +108,34 @@ emit("MAIL_INBOX_UPDATE"); advance(2)
 check(c.mail == saved, "an expiry within two hours keeps the saved one")
 keep()
 
--- one taken: the list changes, at moves
-table.remove(INBOX, 3); TOTAL = 4
+-- one taken, and a mail past its expiry still listed: the list changes, at moves; the expired one is left out
+table.remove(INBOX, 3); TOTAL = 5
+INBOX[#INBOX + 1] = mail({ sender = "Altone", subject = "old", daysLeft = -0.01, items = { item(2840, "Copper Bar", 4) } })
 emit("MAIL_INBOX_UPDATE"); advance(2)
-check(c.mail ~= saved and #c.mail.list == 4 and c.mail.at > at and c.updated.mail == c.mail.at and c.mail.total == 4, "a taken mail changes the record")
+check(c.mail ~= saved and #c.mail.list == 4 and c.mail.at > at and c.updated.mail == c.mail.at and c.mail.total == 5,
+      "a taken mail changes the record, an expired one does not stop the read: " .. dump(c.mail))
+check(not dump(c.mail):find("2840", 1, true), "the expired mail is left out")
 check(c.mail.list[1].expiresAt == saved.list[1].expiresAt, "the others keep their saved expiry")
+table.remove(INBOX); TOTAL = 4
+emit("MAIL_INBOX_UPDATE"); advance(2)
+check(c.mail.total == 4 and #c.mail.list == 4, "gone from the server's total too")
+
+-- a cold item cache (after a restart): the same item in the same mail without name, link, icon or quality keeps the saved ones
+saved = c.mail
+local silk = INBOX[2].items[1]
+INBOX[2].items[1] = { id = 4306, count = 20 }
+emit("MAIL_INBOX_UPDATE"); advance(2)
+check(c.mail == saved, "a cold cache rewrites nothing: " .. dump(c.mail and c.mail.list[2]))
+INBOX[2].items[1] = silk
+
+-- the first of two items taken: the slot left empty, the rest listed
+INBOX[#INBOX + 1] = mail({ sender = "Altone", subject = "two", daysLeft = 5, itemCount = 1, items = { [2] = item(2592, "Wool Cloth", 7) } })
+TOTAL = 5
+emit("MAIL_INBOX_UPDATE"); advance(2)
+local two = c.mail.list[5]
+check(two and #two.items == 1 and two.items[1].id == 2592 and two.items[1].count == 7, "the rest of a mail whose first item was taken: " .. dump(two))
+table.remove(INBOX); TOTAL = 4
+emit("MAIL_INBOX_UPDATE"); advance(2)
 
 -- an item the client has not loaded yet (no count): nothing saved, one retry 2 s later
 saved = c.mail
@@ -186,6 +211,8 @@ if (r.ok) {
       if (me.mail.money !== want) fail(`mail.money is the sum of the mails' money: ${me.mail.money} != ${want}`);
       if (me.mail.list.length !== 5 || me.mail.list[4].cod !== true || me.mail.list[4].returns !== true) fail("export 1: list " + JSON.stringify(me.mail.list));
       if (!Number.isInteger(me.mail.at) || !Number.isInteger(me.mail.list[0].expiresAt)) fail("times are Unix seconds");
+      const silk = me.mail.list.flatMap((m) => m.items).find((it) => it.id === 4306);
+      if (!silk || silk.link !== "|cffffffff|Hitem:4306|h[Silk Cloth]|h|r") fail("the saved short link is exported: " + JSON.stringify(silk));
     }
     if (n === 1 && (me.mail.list.length !== 50 || me.mail.total !== 73 || me.mail.money !== 1275)) fail("export 2: " + JSON.stringify({ n: me.mail.list.length, total: me.mail.total, money: me.mail.money }));
   }

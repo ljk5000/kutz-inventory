@@ -3,7 +3,7 @@
 --
 --   /kinv forget                    lists the records (number, key, level, class, last played) and the ones set aside
 --   /kinv forget <number or key>    says what forgetting it does
---   /kinv forget <number or key> confirm   does it
+--   /kinv forget <key> confirm              does it (the key typed out; a list number only explains)
 --   /kinv forget undo <key>         brings it back
 --
 -- Setting aside moves KutzInventoryDB.chars[key] to KutzInventoryDB.forgotten[key] (with forgottenAt). Nothing is
@@ -107,6 +107,7 @@ local function ForgetCommand(msg)
     if undo then Undo(db, undo); return true end
     local what, confirm = rest:match("^(.-)%s+([Cc][Oo][Nn][Ff][Ii][Rr][Mm])$")
     what = what or rest
+    if confirm and tonumber(what) then confirm = nil end   -- confirm takes the key, never a list number: explain instead
     local key, c = Find(db, what)
     if not key then Say("no record " .. what .. ". |cffaaaaaa/kinv forget|r lists them."); return true end
     if key == (ns.CharacterKey and ns.CharacterKey()) then

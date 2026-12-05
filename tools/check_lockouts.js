@@ -1,8 +1,9 @@
 // Saved instances (1.24.0): the real addon (every .toc file) in a fake client. RequestRaidInfo is asked 5 s after
-// login and after a boss kill (once per wait); the list is read only on UPDATE_INSTANCE_INFO, debounced; entries the
-// game no longer locks are left out; a reset time read again within 5 minutes stays as saved; a read the client did not
-// answer in full (no name, a bad reset, a secret value) saves nothing; bosses all or none; "saved to nothing" is an
-// empty list; a client without the functions records nothing. Then the saved file through the exporter and the schema.
+// login and after a boss kill (once per wait); the list is read only on UPDATE_INSTANCE_INFO after this session asked,
+// debounced; entries the game no longer locks, and locked ones whose reset has passed, are left out; a reset time read
+// again within 5 minutes stays as saved; a read the client did not answer in full (no name, a reset over the limit, a
+// secret value) saves nothing; bosses all or none, and an answer without them keeps the saved ones of the same lockout;
+// an idle relog rewrites nothing; "saved to nothing" is an empty list; a client without the functions records nothing. Then the saved file through the exporter and the schema.
 "use strict";
 const { run, script } = require("./fake_game");
 const { convertSavedVariables } = require("./convert");
@@ -32,9 +33,10 @@ const main = script({ setup: API + `KutzInventoryDB = { chars = {} }`, test: `
 login()
 local c = KutzInventoryDB.chars["Tester-Realm"]
 check(ASKED == 0, "not asked at once")
+emit("UPDATE_INSTANCE_INFO")                    -- another addon's request, or the game's own, before ours: not read
 advance(5)
 check(ASKED == 1, "asked 5 s after login: " .. ASKED)
-check(c.lockouts == nil and READS == 0, "nothing read before the answer")
+check(c.lockouts == nil and READS == 0, "nothing read before this session asked: " .. READS)
 
 -- the answer: a raid with bosses, a dungeon, an expired entry
 SAVED = {
@@ -85,9 +87,16 @@ local good = SAVED[2]
 SAVED[2] = { name = nil, reset = 100, difficulty = 1, locked = true, isRaid = false }
 emit("UPDATE_INSTANCE_INFO"); advance(1)
 check(c.lockouts == saved, "an entry without a name saves nothing")
-SAVED[2] = { name = "Stratholme", reset = -5, difficulty = 1, locked = true, isRaid = false }
+SAVED[2] = { name = "Stratholme", reset = 999999999, difficulty = 1, locked = true, isRaid = false }
 emit("UPDATE_INSTANCE_INFO"); advance(1)
-check(c.lockouts == saved, "a locked entry with a bad reset saves nothing")
+check(c.lockouts == saved, "a locked entry with a reset over the limit saves nothing")
+-- a locked entry whose reset has passed (0 or below): left out, the rest read
+SAVED[2] = { name = "Stratholme", reset = -5, difficulty = 1, locked = true, isRaid = false }
+SAVED[3] = { name = "Scholomance", reset = 0, difficulty = 1, locked = true, isRaid = false }
+emit("UPDATE_INSTANCE_INFO"); advance(1)
+check(c.lockouts ~= saved and #c.lockouts.list == 1 and c.lockouts.list[1].name == "Molten Core", "expired entries left out: " .. dump(c.lockouts))
+SAVED[3] = nil
+saved = c.lockouts
 SAVED[2] = { name = "Stratholme", reset = SECRET, difficulty = 1, locked = true, isRaid = false }
 emit("UPDATE_INSTANCE_INFO"); advance(1)
 check(c.lockouts == saved, "a secret reset saves nothing")
@@ -95,10 +104,18 @@ SAVED[2] = { name = "Stratholme", reset = 100, difficulty = 1, locked = true, is
 emit("UPDATE_INSTANCE_INFO"); advance(1)
 check(c.lockouts == saved and not KutzInventoryDB.lastError, "a secret raid flag saves nothing, no error")
 SAVED[2] = good
--- one boss without an answer: the entry is kept, without bosses
+emit("UPDATE_INSTANCE_INFO"); advance(1)
+-- the boss list not answered this time (the first answer after a restart): the saved one of the same lockout stays
+saved = c.lockouts
+local named = SAVED[1].bosses
+SAVED[1].bosses = nil
+emit("UPDATE_INSTANCE_INFO"); advance(1)
+check(c.lockouts == saved and #c.lockouts.list[1].bosses == 10, "a missing boss list keeps the saved one: " .. dump(c.lockouts.list[1]))
+-- one boss without an answer, with another boss down: the entry is kept, without bosses
+SAVED[1].bosses = named; SAVED[1].progress = 1; SAVED[1].bosses = bosses(10, 1)
 SAVED[1].bosses[5] = { name = SECRET, killed = false }
 emit("UPDATE_INSTANCE_INFO"); advance(1)
-check(c.lockouts.list[1].bosses == nil and c.lockouts.list[1].total == 10, "bosses all or none: " .. dump(c.lockouts.list[1]))
+check(c.lockouts.list[1].bosses == nil and c.lockouts.list[1].total == 10 and c.lockouts.list[1].killed == 1, "bosses all or none: " .. dump(c.lockouts.list[1]))
 
 -- saved to nothing: an empty list, read
 SAVED = {}
@@ -114,6 +131,22 @@ check(not KutzInventoryDB.lastError, "no error")
 keep()
 ` });
 
+// an idle relog: the same lockout answered again, its reset drifted, the bosses not named yet: nothing rewritten
+const relog = script({ setup: API + `
+local named = {}
+for j = 1, 10 do named[j] = { name = "Boss " .. j, killed = j <= 3 } end
+KutzInventoryDB = { chars = { ["Tester-Realm"] = { name = "Tester", realm = "Realm", guid = "Player-1-0000000A", level = 60, lastSeen = 1699990000,
+  updated = { lockouts = 1699990000 },
+  lockouts = { at = 1699990000, list = { { name = "Molten Core", map = 409, difficulty = 9, raid = true, killed = 3, total = 10,
+    resetAt = 1700000000 + 3 * 86400, bosses = named } } } } } }`, test: `
+login()
+local c = KutzInventoryDB.chars["Tester-Realm"]
+local before = c.lockouts
+SAVED = { { name = "Molten Core", reset = 3 * 86400 - 5 + 40, difficulty = 9, locked = true, isRaid = true, numEncounters = 10, progress = 3, map = 409 } }
+advance(5); emit("UPDATE_INSTANCE_INFO"); advance(1)
+check(READS == 1 and c.lockouts == before and c.updated.lockouts == 1699990000, "an idle relog rewrites nothing: " .. dump(c.lockouts))
+` });
+
 const bare = script({ setup: `KutzInventoryDB = { chars = {} }`, test: `
 login(); advance(10)
 emit("UPDATE_INSTANCE_INFO"); emit("ENCOUNTER_END", 1, "x", 1, 5, 1); advance(10)
@@ -121,9 +154,9 @@ local c = KutzInventoryDB.chars["Tester-Realm"]
 check(c.lockouts == nil and c.updated.lockouts == nil and not KutzInventoryDB.lastError, "no functions: nothing")
 ` });
 
-const r = run([main, bare]);
+const r = run([main, bare, relog]);
 if (!r.ok) failed = true;
-else console.log("OK   lockouts: asked after login and kills, read on the game's answer only, debounced, unlocked entries left out, stable reset time, incomplete answers save nothing, bosses all or none, empty and over-30 lists; a client without the functions records nothing");
+else console.log("OK   lockouts: asked after login and kills, read on the game's answer only, debounced, unlocked entries left out, stable reset time, incomplete answers save nothing, expired entries left out, bosses all or none (kept from the saved lockout when not answered), an idle relog rewrites nothing, empty and over-30 lists; a client without the functions records nothing");
 
 if (r.ok) {
   for (const [n, text] of r.out.entries()) {

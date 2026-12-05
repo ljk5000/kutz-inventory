@@ -139,7 +139,7 @@ KutzInventoryDB = {
 								["name"] = "Linen Cloth",
 								["quality"] = 1,
 								["icon"] = 132889,
-								["link"] = "|cffffffff|Hitem:2589::::::::24:::::::|h[Linen Cloth]|h|r",
+								["link"] = "|cffffffff|Hitem:2589|h[Linen Cloth]|h|r",
 							}, -- [1]
 						},
 					}, -- [2]
