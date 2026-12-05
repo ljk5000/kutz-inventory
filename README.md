@@ -4,7 +4,7 @@ KutzInventory records your characters' possessions, professions and activity in 
 
 The addon works on its own. Retail and Classic are not supported targets. It has no desktop network access; uploading requires a separate action outside the game.
 
-**Release versions:** KutzInventory **1.23.0** and Companion **0.12.8**. See [release notes](CHANGELOG.md).
+**Release versions:** KutzInventory **1.23.0** and Companion **0.12.8**. This source is KutzInventory **1.24.0** (export 3.17.0), not released yet. See [release notes](CHANGELOG.md).
 
 - [Install the addon](#install-the-addon)
 - [Features and commands](#features-and-commands)
@@ -54,9 +54,12 @@ Records reflect what the client made available, with timestamps for freshness. B
 | Current quest log: quests in log order, zone/category headers, levels, complete/failed state and objective progress (as the game shows them) | After login, quest log changes (debounced), `/kinv scan` and safe pre-logout checkpoints; collapsed headers are expanded and restored out of combat |
 | Zone, subzone, map and coordinates outside instances; instance name/type in dungeons and raids | Movement stops, zone/loading events and safe checkpoints before leaving |
 | Hearthstone bind location | After loading screens and `HEARTHSTONE_BOUND` |
+| Mailbox (1.24.0): per mail its expiry, whether it returns to the sender, kind (auction sold / won / from your own character), a COD flag, copper and items; the server's mail count. Never a sender, subject, letter text or COD amount | While the mailbox is open, after the inbox updates; nothing is taken, returned, deleted or marked read |
+| Saved instances (1.24.0): name, map, difficulty, raid or dungeon, reset time, encounters done/total and each boss | The game's answer to `RequestRaidInfo`, asked 5 s after login and after a boss kill |
+| Profession cooldowns of an hour or more (transmutes, Mooncloth and the like) and the Salt Shaker's (1.24.0) | Your own profession window; the spell cooldown 8 s after login and after a cast; the Salt Shaker's while carried. Only the profession window marks one ready |
 | Save/checkpoint diagnostics and optional addon-monitor findings | Checkpoints/logout; monitor findings copied at logout |
 
-Character records use GUID ownership to separate characters with the same given name. Existing keys stay stable; a new collision uses a surname or GUID suffix. This cannot recover previously overwritten records. See [recording details](docs/inventory-recording.md).
+Character records use GUID ownership to separate characters with the same given name. Existing keys stay stable; a new collision uses a surname or GUID suffix. This cannot recover previously overwritten records. From 1.24.0 a new record notes when it was first seen (`firstSeen`), and `/kinv forget` sets a deleted character's record aside so uploads stop carrying it (nothing is deleted; `/kinv forget undo` brings it back). See [recording details](docs/inventory-recording.md).
 
 ### Vendor and auction prices — `Prices.lua`
 
@@ -112,6 +115,9 @@ Always on: parses your own system “You create” loot lines, including conjure
 | `/kinv raid` | List tracked raids |
 | `/kinv raid <string>` | Add/update a tracked raid |
 | `/kinv raid clear <CODE>` | Remove that local tracked raid and its events |
+| `/kinv forget` | List the character records (numbered) and the ones set aside (1.24.0) |
+| `/kinv forget <number or name>` | Say what forgetting that record does; add `confirm` to set it aside (not the character you are playing). The next upload no longer carries it; logging in on it brings it back |
+| `/kinv forget undo <name>` | Bring a set-aside record back |
 | `/kinv track` | Observation status (events kept, NPCs held); aliases: `track status`, `track drops`, `track drops status` |
 | `/kinv track drops on` | Enable observations (`drops yes` is also accepted) |
 | `/kinv track drops off` | Stop new observations, the NPC summary, item facts and kill counts, retaining what is kept |
@@ -139,7 +145,7 @@ The addon sends no HTTP requests. Its auction/item API queries go through the ga
 
 The Companion defaults to **https://wow.cr0m.com**, the optional receiving website, or an HTTPS origin you choose. CLI URLs must be supplied explicitly. Uploads are gzipped JSON with an `Authorization: Bearer` key; redirects are refused. HTTP loopback is allowed by the worker/CLI for local tests. The receiving service also sees the connection's source IP and upload times. This repo cannot establish the server's storage, sharing, retention or deletion behavior; check the service before uploading.
 
-The Companion reads **all accounts** under the selected client's `WTF/Account`, merging their `KutzInventory.lua` files and any sibling `KutzUI.lua` monitor findings. There is no per-character/account picker. The inventory snapshot contains names/surnames, realm, guild, GUIDs, gold/XP, bags/banks/gear, skills/spells/professions/recipes/trainers, achievement statistics (which can include amounts of gold), Legacy Trees, current quest log and objective progress, latest location and hearth, timestamps/diagnostics, crafted history, tracked raids and retained observations (events, the NPC summary, item facts and kills per day). Monitor data can include other addon names, error messages and stacks, memory/performance and session history; free-text errors can contain sensitive context. Inventory 3.x omits detailed stats, sheet, ordinary talents, spec/role, reputation, PvP and achievement points (and, before 3.14.0, statistics); `--format 2` includes those but omits raids, observations, crafted history, hearth and quest log.
+The Companion reads **all accounts** under the selected client's `WTF/Account`, merging their `KutzInventory.lua` files and any sibling `KutzUI.lua` monitor findings. There is no per-character/account picker. The inventory snapshot contains names/surnames, realm, guild, GUIDs, gold/XP, bags/banks/gear, skills/spells/professions/recipes/trainers, achievement statistics (which can include amounts of gold), Legacy Trees, current quest log and objective progress, latest location and hearth, mailbox contents and the money on mail (no senders or subjects), saved instances, profession cooldowns, when each character was first seen, timestamps/diagnostics, crafted history, tracked raids and retained observations (events, the NPC summary, item facts and kills per day). Monitor data can include other addon names, error messages and stacks, memory/performance and session history; free-text errors can contain sensitive context. Inventory 3.x omits detailed stats, sheet, ordinary talents, spec/role, reputation, PvP and achievement points (and, before 3.14.0, statistics); `--format 2` includes those but omits raids, observations, crafted history, hearth, quest log, mail, lockouts, cooldowns and firstSeen. Records set aside with `/kinv forget` are not exported.
 
 Auction documents have realm/region/house, scan times and item prices/supply, without character names, player GUIDs or account-folder names. They are still authenticated uploads linked to your key.
 
@@ -207,7 +213,7 @@ node tools/inventory_export.js --format 2 <path-to-KutzInventory.lua> <output.js
 
 With no input it looks for all accounts in the conventional Windows `Program Files (x86)/World of Warcraft/_forever_/WTF/Account` folder. Default output is `export/inventory.json` beside the source tree, with `auction-scans.json` alongside it. It prints a local crafting-profit/levelling estimate using observed vendor and AH prices (5% AH sale cut); these are estimates, not guaranteed sale prices. Add `--upload` only after setting `WOW_IMPORT_URL` and `WOW_IMPORT_TOKEN`. `--no-inventory` and `--no-auctions` select upload categories; local conversion still includes both. Details and all tooling: [tools/README.md](tools/README.md).
 
-[JSON schemas and synthetic examples](schema/README.md) describe inventory **3.16.0** (default), inventory **2.1.0** (`--format 2`), auction-scan **1.2.0**, and historical inventory 1.x. `tools/convert.js` parses saved Lua values without executing the file and can also run in a browser.
+[JSON schemas and synthetic examples](schema/README.md) describe inventory **3.17.0** (default), inventory **2.1.0** (`--format 2`), auction-scan **1.2.0**, and historical inventory 1.x. `tools/convert.js` parses saved Lua values without executing the file and can also run in a browser.
 
 From the repository root:
 

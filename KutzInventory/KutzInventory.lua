@@ -358,13 +358,35 @@ local function RealmName()
 end
 ns.RealmName = RealmName                      -- Prices.lua (the auction house's key) and Raids.lua
 
+-- /kinv forget (1.24.0) sets a record aside in db.forgotten[key]; its key stays taken, so a new character of the same
+-- name never gets it (and with it the site's history filed under that key). Logging in on its GUID brings it back.
+local function Taken(key)
+    return db.chars[key] ~= nil or (type(db.forgotten) == "table" and db.forgotten[key] ~= nil)
+end
+
+local function RestoreForgotten(guid)
+    if type(db.forgotten) ~= "table" or type(guid) ~= "string" then return nil end
+    local keys = {}
+    for key, c in pairs(db.forgotten) do
+        if type(c) == "table" and c.guid == guid and db.chars[key] == nil then keys[#keys + 1] = key end
+    end
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+        local c = db.forgotten[key]
+        c.forgottenAt = nil
+        db.chars[key], db.forgotten[key] = c, nil
+    end
+    if next(db.forgotten) == nil then db.forgotten = nil end
+    return keys[1]
+end
+
 local function CharacterKey()
     local given, surname = PlayerName()
     local realm, guid = RealmName(), Plain(UnitGUID("player"))
     -- Without an owner we cannot safely choose a table. PLAYER_LOGIN normally always has a GUID.
     if type(guid) ~= "string" or guid == "" then error("Cannot select character without player GUID") end
     local base = given .. "-" .. realm
-    local old = db.chars[base]
+    local old = db.chars[base] or (type(db.forgotten) == "table" and db.forgotten[base]) or nil
     if old and old.guid == guid then return base end
     -- Find an existing disambiguated key before claiming even an empty/legacy base key. Surnames can change.
     local found
@@ -389,16 +411,17 @@ local function CharacterKey()
             return base
         end
     end
-    if not old or not old.guid then return base end -- preserve ownership of pre-GUID saves
+    -- preserve ownership of pre-GUID saves; a forgotten one (no GUID to bring it back by) keeps its key taken
+    if not old or (not old.guid and db.chars[base] == old) then return base end
     local tail = guid:match("([^-]+)$") or guid
     local stem = given .. "-" .. (surname or tail)
     local key = stem .. suffix
-    if db.chars[key] then
+    if Taken(key) then
         -- A surname (or even a GUID tail from another server) may already be taken. Never reuse its data.
         stem = stem .. "-" .. guid
         key = stem .. suffix
         local n = 2
-        while db.chars[key] do key = stem .. "-" .. n .. suffix; n = n + 1 end
+        while Taken(key) do key = stem .. "-" .. n .. suffix; n = n + 1 end
     end
     return key
 end
@@ -1544,9 +1567,16 @@ end
 
 function handlers.PLAYER_LOGIN()
     if ns.ObsNote then ns.ObsNote(true, hadInventory) end
+    local restored = RestoreForgotten(Plain(Try(UnitGUID, "player")))
     meKey = CharacterKey()
-    db.chars[meKey] = db.chars[meKey] or {}
+    -- firstSeen (1.24.0): when this install first recorded the character. Set only on a new record, never backfilled,
+    -- never on a record that was moved, claimed or brought back.
+    if db.chars[meKey] == nil then db.chars[meKey] = { firstSeen = time() } end
     me = db.chars[meKey]
+    if restored then
+        print("|cffd8b84aKutzInventory|r: " .. restored .. " was set aside with /kinv forget; logging in on it brought it back. "
+            .. "It goes up with your next upload again.")
+    end
     me.updated = me.updated or {}
     loggedInAt = GetTime()
     loggingOut, worldLeaving = false, false
@@ -1748,6 +1778,8 @@ SlashCmdList.KUTZINVENTORY = function(msg)
     end
     -- /kinv raid <string> tracks a cr0m raid, /kinv raid lists them, /kinv raid clear <CODE> (Raids.lua)
     if ns.RaidCommand and ns.RaidCommand(msg) then return end
+    -- /kinv forget: set a character's record aside (and undo it) (Forget.lua)
+    if ns.ForgetCommand and ns.ForgetCommand(msg) then return end
     -- /kinv track drops on|off, /kinv track (status): default-on drop / quest / vendor / trainer recording (Observations.lua)
     if ns.ObsCommand and ns.ObsCommand(msg) then return end
     -- /kinv perf: item facts held and waiting, and the time Facts.lua used per frame
@@ -1758,7 +1790,7 @@ SlashCmdList.KUTZINVENTORY = function(msg)
         print("|cffd8b84aKutzInventory|r: everything rescanned. It reaches the file on /reload or logout.")
         return
     end
-    print("|cffd8b84aKutzInventory|r — saved to disk on /reload or logout. |cffaaaaaa/kinv scan|r rescans now, |cffaaaaaa/kinv ah|r (at the auction house) records every item's price, |cffaaaaaa/kinv ah slow|r searches your crafting items one by one, |cffaaaaaa/kinv raid|r lists the cr0m raids you track" .. (ns.ObsCommand and ", |cffaaaaaa/kinv track|r says whether drop tracking is on" or "") .. (ns.Facts and ", |cffaaaaaa/kinv perf|r says what reading item facts costs per frame" or "") .. ".")
+    print("|cffd8b84aKutzInventory|r — saved to disk on /reload or logout. |cffaaaaaa/kinv scan|r rescans now, |cffaaaaaa/kinv ah|r (at the auction house) records every item's price, |cffaaaaaa/kinv ah slow|r searches your crafting items one by one, |cffaaaaaa/kinv raid|r lists the cr0m raids you track" .. (ns.ForgetCommand and ", |cffaaaaaa/kinv forget|r sets a deleted character's record aside" or "") .. (ns.ObsCommand and ", |cffaaaaaa/kinv track|r says whether drop tracking is on" or "") .. (ns.Facts and ", |cffaaaaaa/kinv perf|r says what reading item facts costs per frame" or "") .. ".")
     for key, c in pairs(db.chars) do
         local u = c.updated or {}
         local gear = 0

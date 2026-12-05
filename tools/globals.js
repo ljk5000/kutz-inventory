@@ -41,6 +41,9 @@ const known = new Set(("_G ipairs pairs pcall select type unpack tostring tonumb
  "ExpandQuestHeader CollapseQuestHeader GetNumQuestLeaderBoards GetQuestLogLeaderBoard " +   // KutzInventory.lua quest log
  "C_QuestLog GetRewardXP IsXPUserDisabled GetGossipText GetGreetingText ItemTextGetCreator ItemTextGetMaterial ItemTextGetItem ItemTextGetPage ItemTextGetText ItemTextHasNextPage " +   // Observations.lua quest extras
  "GetRewardMoney GetRewardTitle GetRewardSkillLineID GetRewardSkillPoints C_QuestInfoSystem " +   // Observations.lua quest rewards (1.23.0); never GetMoney
+ "GetInboxNumItems GetInboxHeaderInfo GetInboxItem GetInboxItemLink GetInboxInvoiceInfo InboxItemCanDelete " +   // Mail.lua (read only)
+ "RequestRaidInfo GetNumSavedInstances GetSavedInstanceInfo GetSavedInstanceEncounterInfo " +   // Lockouts.lua
+ "GetSpellCooldown GetItemCooldown " +   // Cooldowns.lua
  "SetTrainerServiceTypeFilter UnitArmor UnitAttackPower UnitAttackSpeed UnitDamage UnitDefenseSkill UnitHonor UnitHonorLevel UnitHonorMax UnitRangedAttackPower UnitRangedDamage UnitResistance UnitSex UnitSpellHaste UnitStat").split(" "));
 const odd = [...all].filter(g => !known.has(g)).sort();
 console.log("\nglobals used that are NOT in the expected WoW/Lua list (check for typos):\n  " + (odd.join(", ") || "(none)"));

@@ -8,7 +8,7 @@ KutzInventoryDB = {
       race = "Gnome", faction = "Alliance", sex = 3, guild = "Example Guild", guid = "Player-4395-0A1B2C3D",
       spec = "Fire", role = "DAMAGER",
       money = 418275, xp = 6120, xpMax = 13900, restedXP = 2400, ilvl = 21.4375, ilvlEquipped = 21.0625,
-      lastSeen = 1762905600,
+      lastSeen = 1762905600, firstSeen = 1760000000,
       location = { zone = "Wetlands", subzone = "Menethil Harbor", mapID = 1437, x = 10.8, y = 59.6 },
       hearth = "Stormwind City",
       questLog = {
@@ -31,6 +31,33 @@ KutzInventoryDB = {
             criteria = { { id = 303, completed = false, quantity = 3, reqQuantity = 10 } } },
         },
       },
+      mail = {
+        at = 1762905300, total = 3,
+        list = {
+          { expiresAt = 1764370800, kind = "sold", money = 47500, items = {} },
+          { expiresAt = 1765458000, kind = "own", items = {
+            { id = 2589, count = 20, name = "Linen Cloth", quality = 1, icon = 132889,
+              link = "|cffffffff|Hitem:2589::::::::24:::::::|h[Linen Cloth]|h|r" } } },
+          { expiresAt = 1763182800, returns = true, cod = true, items = {
+            { id = 2770, count = 10, name = "Copper Ore", quality = 1, icon = 134566 } } },
+        },
+      },
+      lockouts = {
+        at = 1762904000,
+        list = {
+          { name = "Scarlet Monastery", map = 189, difficulty = 1, raid = false, resetAt = 1762920000, killed = 2, total = 4,
+            bosses = { { name = "Interrogator Vishas", killed = true }, { name = "Bloodmage Thalnos", killed = true },
+                       { name = "Houndmaster Loksey", killed = false }, { name = "Arcanist Doan", killed = false } } },
+        },
+      },
+      cooldowns = {
+        at = 1762903000,
+        list = {
+          { spellId = 11479, name = "Transmute: Iron to Gold", profession = "Alchemy", readyAt = 1762990000, duration = 82800 },
+          { spellId = 11480, name = "Transmute: Mithril to Truesilver", profession = "Alchemy" },
+          { itemId = 15846, name = "Salt Shaker", profession = "Leatherworking", readyAt = 1763100000, duration = 259200 },
+        },
+      },
       legacyTree = {
         currency = { available = 12, spent = 4, max = 16 },
         trees = { ["1187"] = { spentInTree = 3, nodes = { ["100"] = 2, ["101"] = 1 } },
@@ -41,7 +68,7 @@ KutzInventoryDB = {
                   talents = 1762905400, reputation = 1762905300, statistics = 1762905200, pvp = 1762905100,
                   money = 1762905600, location = 1762905600, professions = 1762905000, currencies = 1762905000,
                   skills = 1762905000, spells = 1762905000, recipes = 1762900000, trainers = 1762800000,
-                  legacyChallenges = 1762905000 },
+                  legacyChallenges = 1762905000, mail = 1762905300, lockouts = 1762904000, cooldowns = 1762903000 },
       bags = {
         [0] = { name = "Backpack", size = 16, items = {
           [1] = { id = 2589, count = 14, name = "Linen Cloth", quality = 1, icon = 132889, classID = 7, subClassID = 5, type = "Tradeskill", subType = "Cloth" },
@@ -107,7 +134,7 @@ KutzInventoryDB = {
       name = "Examplewarrior", surname = "Examplefamily", realm = "Example Realm", level = 8, class = "Warrior", classFile = "WARRIOR",
       race = "Human", faction = "Alliance", sex = 3, guid = "Player-4395-0A1B2C3E",
       money = 1530, xp = 1100, xpMax = 2900, restedXP = 0, ilvl = 6.5, ilvlEquipped = 6.5,
-      lastSeen = 1762732800,
+      lastSeen = 1762732800, firstSeen = 1761000000,
       location = { zone = "Elwynn Forest", subzone = "Goldshire", mapID = 1429, x = 42.1, y = 65.3 },
       updated = { bags = 1762732800, equipped = 1762732800, stats = 1762732700 },
       bags = { [0] = { name = "Backpack", size = 16, items = {
@@ -117,6 +144,11 @@ KutzInventoryDB = {
       stats = { strength = 23, strengthBase = 23, stamina = 22, staminaBase = 22, health = 158, power = 100, armor = 40, ratings = {} },
       professions = {}, currencies = {}, skills = {}, spells = {}, reputation = {}, statistics = {},
     },
+  },
+  -- set aside with /kinv forget (1.24.0): kept in the file, never exported
+  forgotten = {
+    ["Exampleold-Example Realm"] = { name = "Exampleold", realm = "Example Realm", level = 3, class = "Priest", guid = "Player-4395-0A1B2C3F",
+                                     lastSeen = 1700000000, forgottenAt = 1762000000, updated = {} },
   },
   warband = { money = 50000, updated = 1762905600, updatedBy = "Examplemage-Example Realm", bank = {
     [13] = { name = "Warband Bank Tab 1", size = 98, items = { [1] = { id = 2592, count = 40, name = "Wool Cloth", quality = 1, icon = 132911 } } } } },

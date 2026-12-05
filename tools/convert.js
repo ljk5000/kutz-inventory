@@ -60,7 +60,12 @@ const SCHEMA_VERSION = "2.1.0";
 // and, inside an instance, difficulty), the loot source kind "disenchant" (src = { kind, item }: the destroyed item), and
 // characters[].legacyChallenges (each Legacy challenge as the character sees it: completed, who of the owner's
 // characters earned it and when, criteria progress; private; format 2 never carries it). observations.v stays 1.
-const SCHEMA_VERSION_3 = "3.16.0";
+// 3.17.0 (KutzInventory 1.24.0), all optional and additive, format 3 only: characters[].firstSeen (ISO; the earliest of
+// any file holding the character; display only), characters[].mail (what waits in the mailbox: expiry, kind sold / won /
+// own, cod and returns flags, money, items; never a sender, subject or COD amount; private), characters[].lockouts (the
+// instances the character is saved to, with reset time and bosses) and characters[].cooldowns (profession cooldowns of
+// an hour or more and the Salt Shaker's: readyAt, absent = the profession window said ready). Times in Unix seconds.
+const SCHEMA_VERSION_3 = "3.17.0";
 const FORMATS = { 2: SCHEMA_VERSION, 3: SCHEMA_VERSION_3 };
 // schema/auction-scan.schema.json: one document per auction house, sent to POST /api/wow/auctions.
 // 1.1.0 adds scope ("all" = the whole AH: an item missing is not listed) and items[].c / .s (item class / subclass).
@@ -452,6 +457,17 @@ function toFormat3(inventory, raids, observations, crafted, hearths, more) {
     if (questLog) out.questLog = questLog;
     const legacy = more && more.legacyChallenges && more.legacyChallenges.get(c.key);
     if (legacy) out.legacyChallenges = legacy;
+    const s = more && more.sections && more.sections.get(c.key);
+    if (s) {
+      if (s.firstSeen) {                                         // beside lastSeen
+        const at = Object.keys(out).indexOf("lastSeen");
+        const entries = Object.entries(out);
+        entries.splice(at + 1, 0, ["firstSeen", s.firstSeen]);
+        Object.keys(out).forEach((k) => delete out[k]);
+        Object.assign(out, Object.fromEntries(entries));
+      }
+      for (const k of ["mail", "lockouts", "cooldowns"]) if (s[k]) out[k] = s[k];
+    }
     return out;
   });
   const prices = more && more.prices
@@ -1335,6 +1351,106 @@ function exportLegacyChallenges(raw) {
   return list.length ? { at: raw.at, list } : undefined;
 }
 
+// ---------------------------------------------------------------------------
+// 3.17.0 (KutzInventory 1.24.0): the mailbox, saved instances and profession cooldowns, each { at, list } on the
+// character, times in Unix seconds like questLog and legacyChallenges. Absent = not recorded; format 2 never carries
+// them. An entry that is not what the addon writes is dropped, never the export.
+// ---------------------------------------------------------------------------
+const UNIX_MAX = 1e11;
+const unix = (v) => (Number.isInteger(v) && v >= 1 && v <= UNIX_MAX ? v : undefined);
+const gameText = (v, max = 120) => {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  return s.length >= 1 && s.length <= max && !/[|\u0000-\u001f\u007f]/.test(s) ? s : undefined;
+};
+const itemLink = (v) => (typeof v === "string" && v.length >= 1 && v.length <= 1000 && /\|Hitem:[0-9]+/.test(v) ? v : undefined);
+
+// Mail: KutzInventoryDB.chars[key].mail = { at, total, list }. Exported as { at, total?, list: [{ expiresAt, returns?,
+// kind?, cod?, money?, items: [{ id, link?, name?, count, quality?, icon? }] }], money? (the list's money added up) }
+// in the inbox's order, at most 50 mails and 16 items each. No sender, subject or cash-on-delivery amount exists to
+// copy; kind is one of three words. Private: money is the owner's.
+const MAIL_MAX = 50, MAIL_MAX_ITEMS = 16;
+const MAIL_KINDS = new Set(["sold", "won", "own"]);
+function exportMail(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const at = unix(raw.at);
+  if (at === undefined || !raw.list || typeof raw.list !== "object") return undefined;
+  const list = [];
+  for (const m of asList(raw.list)) {
+    if (!m || typeof m !== "object") continue;
+    const expiresAt = unix(m.expiresAt);
+    if (expiresAt === undefined) continue;
+    const items = [];
+    for (const it of asList(m.items)) {
+      if (!it || typeof it !== "object") continue;
+      const id = obsInt(it.id, 1), count = obsInt(it.count, 1);
+      if (id === undefined || count === undefined) continue;
+      const icon = obsInt(it.icon, 1) ?? gameText(it.icon, 200);
+      items.push(pick({ id, link: itemLink(it.link), name: gameText(it.name), count, quality: obsInt(it.quality, 0), icon }));
+      if (items.length === MAIL_MAX_ITEMS) break;
+    }
+    list.push(pick({ expiresAt, returns: m.returns === true ? true : undefined, kind: MAIL_KINDS.has(m.kind) ? m.kind : undefined,
+                     cod: m.cod === true ? true : undefined, money: obsInt(m.money, 1), items }));
+    if (list.length === MAIL_MAX) break;
+  }
+  const money = list.reduce((n, m) => n + (m.money || 0), 0);
+  return pick({ at, total: obsInt(raw.total, 0), list, money: money > 0 ? Math.min(money, Number.MAX_SAFE_INTEGER) : undefined });
+}
+
+// Lockouts: KutzInventoryDB.chars[key].lockouts = { at, list }. Exported as { at, list: [{ name, map?, difficulty?, raid,
+// resetAt, killed?, total?, bosses?: [{ name, killed }] }] } in the game's order, at most 30 and 40 bosses each.
+// list: [] = read, saved to nothing.
+const LOCKOUTS_MAX = 30, LOCKOUT_BOSSES_MAX = 40;
+function exportLockouts(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const at = unix(raw.at);
+  if (at === undefined || !raw.list || typeof raw.list !== "object") return undefined;
+  const list = [];
+  for (const e of asList(raw.list)) {
+    if (!e || typeof e !== "object") continue;
+    const name = gameText(e.name), resetAt = unix(e.resetAt);
+    if (name === undefined || resetAt === undefined || typeof e.raid !== "boolean") continue;
+    const total = obsInt(e.total, 0);
+    let killed = obsInt(e.killed, 0);
+    if (killed !== undefined && total !== undefined && killed > total) killed = undefined;
+    let bosses = [];
+    for (const b of asList(e.bosses)) {
+      const bn = b && typeof b === "object" ? gameText(b.name) : undefined;
+      if (bn === undefined || typeof b.killed !== "boolean") { bosses = undefined; break; }   // all or none, as saved
+      bosses.push({ name: bn, killed: b.killed });
+      if (bosses.length === LOCKOUT_BOSSES_MAX) break;
+    }
+    list.push(pick({ name, map: obsInt(e.map, 1), difficulty: obsInt(e.difficulty, 0), raid: e.raid, resetAt, killed, total,
+                     bosses: bosses && bosses.length ? bosses : undefined }));
+    if (list.length === LOCKOUTS_MAX) break;
+  }
+  return { at, list };
+}
+
+// Cooldowns: KutzInventoryDB.chars[key].cooldowns = { at, list }. Exported as { at, list: [{ spellId | itemId, name?,
+// profession?, readyAt? (absent = the profession window said it has none), duration?, group? }] }, spells by id then
+// items by id, each id once, at most 60.
+const COOLDOWNS_MAX = 60;
+function exportCooldowns(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const at = unix(raw.at);
+  if (at === undefined || !raw.list || typeof raw.list !== "object") return undefined;
+  const spells = new Map(), items = new Map();
+  for (const e of asList(raw.list)) {
+    if (!e || typeof e !== "object") continue;
+    const spellId = obsInt(e.spellId, 1), itemId = obsInt(e.itemId, 1);
+    if ((spellId === undefined) === (itemId === undefined)) continue;            // exactly one of the two
+    const into = spellId !== undefined ? spells : items, id = spellId ?? itemId;
+    if (into.has(id)) continue;
+    const duration = obsInt(e.duration, 1);
+    into.set(id, pick({ spellId, itemId, name: gameText(e.name), profession: gameText(e.profession, 64), readyAt: unix(e.readyAt),
+                        duration, group: obsInt(e.group, 1) }));
+  }
+  const byId = (a, b) => a[0] - b[0];
+  const list = [...[...spells].sort(byId), ...[...items].sort(byId)].map(([, e]) => e).slice(0, COOLDOWNS_MAX);
+  return list.length ? { at, list } : undefined;
+}
+
 // -> { inventory (inventory-export 2.x, or 3.x with { format: 3 }), auctions (auction-scan documents), report (local profit report per character) }
 function buildAll(dbs, uiHealthRaw, options = {}) {
   const format = options.format == null ? 3 : Number(options.format);
@@ -1342,8 +1458,11 @@ function buildAll(dbs, uiHealthRaw, options = {}) {
   const characters = new Map();
   const guilds = new Map();
   let warband = null;
+  const firstSeen = new Map();                                  // character key -> the earliest firstSeen of any file (3.17.0)
   for (const db of dbs) {
     for (const [key, c] of Object.entries(db.chars || {})) {
+      const first = c && unix(c.firstSeen);
+      if (first !== undefined && !(firstSeen.get(key) <= first)) firstSeen.set(key, first);
       const prev = characters.get(key);
       if (prev && (prev.lastSeen || 0) >= (c.lastSeen || 0)) continue;   // same character in two accounts: newest wins
       characters.set(key, ownRecipes(db, c));                           // unlearned recipes come from its own file's recipeBook
@@ -1383,6 +1502,13 @@ function buildAll(dbs, uiHealthRaw, options = {}) {
   for (const [key, c] of characters) {
     const lc = exportLegacyChallenges(c.legacyChallenges);
     if (lc) legacyChallenges.set(key, lc);
+  }
+  // Mailbox, saved instances, profession cooldowns (inventory 3.17.0+; KutzInventory 1.24.0). 2.x never carries them.
+  const sections = new Map();                                   // character key -> { mail?, lockouts?, cooldowns?, firstSeen? }
+  for (const [key, c] of characters) {
+    const s = pick({ firstSeen: firstSeen.has(key) ? iso(firstSeen.get(key)) : undefined, mail: exportMail(c.mail),
+                     lockouts: exportLockouts(c.lockouts), cooldowns: exportCooldowns(c.cooldowns) });
+    if (Object.keys(s).length) sections.set(key, s);
   }
   const chars = [...characters.entries()].map(([key, c]) => {
     const u = c.updated || {};
@@ -1457,7 +1583,7 @@ function buildAll(dbs, uiHealthRaw, options = {}) {
       tabs: containers(g.tabs, "guild").map((t) => ({ ...t, tab: t.bag, updated: iso(t.updated) })),
     })),
   };
-  const more = { statDays, questLogs, legacyChallenges, prices: Object.fromEntries([...ids].map((id) => [id, vendorDetails(book, id)])) };
+  const more = { statDays, questLogs, legacyChallenges, sections, prices: Object.fromEntries([...ids].map((id) => [id, vendorDetails(book, id)])) };
   const v3 = () => toFormat3(inventory, exportRaids(dbs), exportObservations(options.observations), crafted, hearths, more);
   return { inventory: format === 3 ? v3() : inventory, auctions: auctionScans(book), report,
            ahItems: Object.keys(book.ah).length };
@@ -1553,5 +1679,5 @@ function convertSavedVariables(texts, options) {
 return { SCHEMA_VERSION, SCHEMA_VERSION_3, FORMATS, AUCTION_SCHEMA_VERSION, DROPPED_IN_3, MAX_TABLE_DEPTH,
   parseSavedVariables, plain, buildAll, build, toFormat3, auctionScans, exportRaids, RAID_STRING,
   exportObservations, exportNpcs, exportItems, exportKills, exportStatDays, cleanTooltip, cleanTooltipText,
-  OBSERVATIONS_VERSION, exportCrafted, exportQuestLog, exportLegacyChallenges, exportUiHealth, newerUiHealth, convertSavedVariables };
+  OBSERVATIONS_VERSION, exportCrafted, exportQuestLog, exportLegacyChallenges, exportMail, exportLockouts, exportCooldowns, exportUiHealth, newerUiHealth, convertSavedVariables };
 });

@@ -38,10 +38,14 @@ local function RecipeId(u)
     if type(id) == "number" and id >= 1 and id == math.floor(id) then return id end
 end
 
-local function Books(db, fn)                    -- every character's every profession book
-    for _, c in pairs(type(db.chars) == "table" and db.chars or {}) do
-        if type(c) == "table" and type(c.recipes) == "table" then
-            for _, book in pairs(c.recipes) do if type(book) == "table" then fn(book) end end
+-- every character's every profession book, the ones set aside with /kinv forget (db.forgotten, 1.24.0) too: their lists
+-- still name shared records, and /kinv forget undo must bring them back whole
+local function Books(db, fn)
+    for _, chars in ipairs({ db.chars, db.forgotten }) do
+        for _, c in pairs(type(chars) == "table" and chars or {}) do
+            if type(c) == "table" and type(c.recipes) == "table" then
+                for _, book in pairs(c.recipes) do if type(book) == "table" then fn(book) end end
+            end
         end
     end
 end

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ljk5000/kutz-inventory/blob/main/schema/inventory-export.v3.schema.json",
   "title": "KutzInventory export 3.x",
-  "description": "The JSON that tools/inventory_export.js --format 3 writes (export/inventory.json) and that the Companion uploads to cr0m. Version 3.x omits selected character-profile fields listed below. Since 3.0.0 there are no stats, sheet, talents, spec, role, reputation, PvP or achievement points, and equipped items are only slotId, id and link (3.0.0 to 3.13.0 also left out statistics). Money is in copper. Times are ISO-8601 UTC strings or null. Objects marked 'open' are copied from the game as-is and may gain keys in any 3.x release; readers must ignore keys they do not know. See schema/README.md for the versioning rules. 3.1.0 adds raids: the cr0m raids tracked with /kinv raid that recorded something. 3.2.0 adds observations: drop, quest and vendor events recorded while enabled (/kinv track; on by default for a new install since addon 1.13.0). Retained events export even after recording is turned off. 3.4.0 adds characters[].crafted: the items the character created, counted as they are made. 3.6.0: quest observations may carry text, the quest's own words as the game showed them. 3.7.0: loot observations may come from a corpse's group-loot roll list (src.via roll, src.threshold), name a boss's encounter (src.encounter), and mark the item the character won by roll (items[].won). Optional characters[].legacyTree added in inventory 2.1.0 / 3.8.0. 3.9.0: trainer observations (a class or profession trainer's list as the game showed it, with costs, spell ids and the trainer's reaction rx); vendor observations may carry rx and filtered. 3.10.0: observations may carry npcs, a cumulative per-install summary of the creatures the player looked at, with install naming the install it summarises. 3.11.0: taxi observations (a flight master's reachable nodes and prices) and flight observations (how long a flight between two nodes took); npcs entries may carry svc, the services an NPC was seen to offer; quest observations may carry lv, group, freq, timed and startItem (accept) and xp and rep (turnin: the reputation changes, never a standing). 3.12.0: gossip and quest-greeting text game-authored readable pages and NPC spoken lines. Quest accepts may carry objective definitions and points of interest on the player's acceptance map. 3.13.0: tame observations (a hunter's tamed beast and what its new pet showed) and credit observations (which creature, item or object counted for a quest objective). 3.14.0: characters[].statistics is exported again, with its updated.statistics stamp. 3.15.0 adds, all optional: observations.items, observations.kills (with killsInstall), npcs[].inst, suffix and bonus beside an observation item's link, characters[].statisticsDays, vendorDay / vendorLimited / vendors on a price, and characters[].questLog (the character's current quest log and objective progress). 3.16.0 adds, all optional: quest observations' rewards as the quest window listed them on accept and turn-in (choose, money: the quest's own listed reward in copper, never the player's money, xp, spells, title, cap, skill, cur), killrep observations (the reputation one kill gave, tied to one creature; never a standing), npcs[].hp and pw (health and power per level and difficulty), the loot source kind disenchant (src.item: the destroyed item), and characters[].legacyChallenges (the character's Legacy challenge completion and criteria progress; private).",
+  "description": "The JSON that tools/inventory_export.js --format 3 writes (export/inventory.json) and that the Companion uploads to cr0m. Version 3.x omits selected character-profile fields listed below. Since 3.0.0 there are no stats, sheet, talents, spec, role, reputation, PvP or achievement points, and equipped items are only slotId, id and link (3.0.0 to 3.13.0 also left out statistics). Money is in copper. Times are ISO-8601 UTC strings or null. Objects marked 'open' are copied from the game as-is and may gain keys in any 3.x release; readers must ignore keys they do not know. See schema/README.md for the versioning rules. 3.1.0 adds raids: the cr0m raids tracked with /kinv raid that recorded something. 3.2.0 adds observations: drop, quest and vendor events recorded while enabled (/kinv track; on by default for a new install since addon 1.13.0). Retained events export even after recording is turned off. 3.4.0 adds characters[].crafted: the items the character created, counted as they are made. 3.6.0: quest observations may carry text, the quest's own words as the game showed them. 3.7.0: loot observations may come from a corpse's group-loot roll list (src.via roll, src.threshold), name a boss's encounter (src.encounter), and mark the item the character won by roll (items[].won). Optional characters[].legacyTree added in inventory 2.1.0 / 3.8.0. 3.9.0: trainer observations (a class or profession trainer's list as the game showed it, with costs, spell ids and the trainer's reaction rx); vendor observations may carry rx and filtered. 3.10.0: observations may carry npcs, a cumulative per-install summary of the creatures the player looked at, with install naming the install it summarises. 3.11.0: taxi observations (a flight master's reachable nodes and prices) and flight observations (how long a flight between two nodes took); npcs entries may carry svc, the services an NPC was seen to offer; quest observations may carry lv, group, freq, timed and startItem (accept) and xp and rep (turnin: the reputation changes, never a standing). 3.12.0: gossip and quest-greeting text game-authored readable pages and NPC spoken lines. Quest accepts may carry objective definitions and points of interest on the player's acceptance map. 3.13.0: tame observations (a hunter's tamed beast and what its new pet showed) and credit observations (which creature, item or object counted for a quest objective). 3.14.0: characters[].statistics is exported again, with its updated.statistics stamp. 3.15.0 adds, all optional: observations.items, observations.kills (with killsInstall), npcs[].inst, suffix and bonus beside an observation item's link, characters[].statisticsDays, vendorDay / vendorLimited / vendors on a price, and characters[].questLog (the character's current quest log and objective progress). 3.16.0 adds, all optional: quest observations' rewards as the quest window listed them on accept and turn-in (choose, money: the quest's own listed reward in copper, never the player's money, xp, spells, title, cap, skill, cur), killrep observations (the reputation one kill gave, tied to one creature; never a standing), npcs[].hp and pw (health and power per level and difficulty), the loot source kind disenchant (src.item: the destroyed item), and characters[].legacyChallenges (the character's Legacy challenge completion and criteria progress; private). 3.17.0 adds, all optional (KutzInventory 1.24.0): characters[].firstSeen (when the addon first saw the character; display only), characters[].mail (what waits in the mailbox: items, money, expiry; never a sender, subject or COD amount; private), characters[].lockouts (the instances the character is saved to) and characters[].cooldowns (profession cooldowns of an hour or more, and the Salt Shaker's).",
   "type": "object",
   "required": [
     "schemaVersion",
@@ -475,6 +475,10 @@
         "lastSeen": {
           "$ref": "#/$defs/isoTimeOrNull"
         },
+        "firstSeen": {
+          "$ref": "#/$defs/isoTimeOrNull",
+          "description": "Since 3.17.0 (KutzInventory 1.24.0). When the addon first saw this character (its first login with 1.24.0 or later; older characters start then, not at creation). When two files hold the character, the earliest. Display only. Absent when not recorded."
+        },
         "recording": {
           "type": "object",
           "description": "Optional. What the last save captured (written by exporters that record logout checkpoints).",
@@ -776,6 +780,15 @@
         },
         "legacyChallenges": {
           "$ref": "#/$defs/legacyChallenges"
+        },
+        "mail": {
+          "$ref": "#/$defs/mail"
+        },
+        "lockouts": {
+          "$ref": "#/$defs/lockouts"
+        },
+        "cooldowns": {
+          "$ref": "#/$defs/cooldowns"
         }
       }
     },
@@ -4299,6 +4312,328 @@
                 }
               }
             ]
+          }
+        }
+      }
+    },
+    "mail": {
+      "type": "object",
+      "description": "Since 3.17.0 (KutzInventory 1.24.0). What waits in this character's mailbox, read from GetInboxNumItems, GetInboxHeaderInfo, GetInboxItem, GetInboxItemLink, GetInboxInvoiceInfo and InboxItemCanDelete while the mailbox is open (never GetInboxText, never a call that takes, returns or deletes mail). Saved only when the content changed. A read the client did not answer in full saves nothing. Absent when not recorded (old addon, mailbox never opened, or a client without the functions). Format 2 never carries it. Private: the owner's items and money. No sender, subject or cash-on-delivery amount is recorded.",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "list"
+      ],
+      "properties": {
+        "at": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000000,
+          "description": "Unix seconds (time()) of the last read that changed the content (also updated.mail)."
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647,
+          "description": "How many mails the server holds for this character (GetInboxNumItems' second answer), which can be more than the inbox lists. Absent when the client did not say."
+        },
+        "money": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The money of every listed mail added up, in copper. Absent when none carries money."
+        },
+        "list": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "The mails in the inbox's order (at most 50; total says how many there are). Empty: read, no mail.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "expiresAt",
+              "items"
+            ],
+            "properties": {
+              "expiresAt": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100000000000,
+                "description": "Unix seconds when the mail expires (read time + the days the game said are left, rounded to the hour). A later read that differs by up to 2 hours keeps the saved value."
+              },
+              "returns": {
+                "const": true,
+                "description": "Present when the mail goes back to its sender on expiry instead of being deleted (InboxItemCanDelete false)."
+              },
+              "kind": {
+                "enum": [
+                  "sold",
+                  "won",
+                  "own"
+                ],
+                "description": "sold: an auction house sale; won: an auction won; own: sent by another of the owner's characters. Absent for anything else."
+              },
+              "cod": {
+                "const": true,
+                "description": "Present when the mail is cash on delivery (the amount is not recorded)."
+              },
+              "money": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "Copper attached to the mail."
+              },
+              "items": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "count"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "link": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "quality": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2147483647
+                    },
+                    "icon": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "lockouts": {
+      "type": "object",
+      "description": "Since 3.17.0 (KutzInventory 1.24.0). The instances this character is saved to, as the game's Raid Info lists them: GetNumSavedInstances, GetSavedInstanceInfo and GetSavedInstanceEncounterInfo, read on UPDATE_INSTANCE_INFO after the addon asked with RequestRaidInfo (5 s after login and after a boss kill). Entries the game lists but no longer locks are left out. Saved only when the content changed. Absent when not recorded. Format 2 never carries it.",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "list"
+      ],
+      "properties": {
+        "at": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000000,
+          "description": "Unix seconds (time()) of the last read that changed the content (also updated.lockouts)."
+        },
+        "list": {
+          "type": "array",
+          "maxItems": 30,
+          "description": "In the game's order. Empty: read, saved to nothing. A lockout whose resetAt has passed is over even if still listed here.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "raid",
+              "resetAt"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120,
+                "description": "The instance's name as the game shows it."
+              },
+              "map": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "The instance's map id (GetSavedInstanceInfo's 14th answer). Absent when the client did not give it."
+              },
+              "difficulty": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647,
+                "description": "Difficulty id."
+              },
+              "raid": {
+                "type": "boolean"
+              },
+              "resetAt": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100000000000,
+                "description": "Unix seconds when the lockout resets (read time + the seconds the game said are left). A later read within 5 minutes keeps the saved value."
+              },
+              "killed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647,
+                "description": "Encounters done. Never more than total."
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647,
+                "description": "Encounters in the instance."
+              },
+              "bosses": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 40,
+                "description": "Each encounter in the game's order; only when every one answered.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "killed"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "killed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "cooldowns": {
+      "type": "object",
+      "description": "Since 3.17.0 (KutzInventory 1.24.0). Profession cooldowns of an hour or more (transmutes, Mooncloth, Refined Deeprock Salt and the like) and the Salt Shaker's (item 15846). Read from the profession window (C_TradeSkillUI.GetRecipeCooldown), from the spell cooldown after login and after a cast, and from the item cooldown while the item is carried. Only a long cooldown the game reported is recorded; a cooldown is marked ready only when the profession window said so. Saved only when the content changed. Absent when nothing was recorded. Format 2 never carries it.",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "list"
+      ],
+      "properties": {
+        "at": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000000,
+          "description": "Unix seconds (time()) of the last read that changed the content (also updated.cooldowns)."
+        },
+        "list": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 60,
+          "description": "Spells by id, then items by id; each id once.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "oneOf": [
+              {
+                "required": [
+                  "spellId"
+                ],
+                "properties": {
+                  "spellId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The profession spell (recipe)."
+                  },
+                  "itemId": false
+                }
+              },
+              {
+                "required": [
+                  "itemId"
+                ],
+                "properties": {
+                  "itemId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The item with its own cooldown (Salt Shaker)."
+                  },
+                  "spellId": false
+                }
+              }
+            ],
+            "properties": {
+              "spellId": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "The profession spell (recipe)."
+              },
+              "itemId": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "The item with its own cooldown (Salt Shaker)."
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120,
+                "description": "As the game named it."
+              },
+              "profession": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "The profession's name as the game shows it."
+              },
+              "readyAt": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100000000000,
+                "description": "Unix seconds when it can be used again. Absent: the profession window said it is ready (a time that has passed also means ready)."
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "The full cooldown in seconds, when the game said."
+              },
+              "group": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "A shared cooldown category: entries with the same group go on cooldown together (for example every transmute)."
+              }
+            }
           }
         }
       }

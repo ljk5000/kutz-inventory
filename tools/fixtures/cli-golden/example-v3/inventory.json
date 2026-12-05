@@ -1,5 +1,5 @@
 {
- "schemaVersion": "3.16.0",
+ "schemaVersion": "3.17.0",
  "exportedAt": "<exportedAt>",
  "uiHealth": null,
  "prices": {
@@ -56,6 +56,7 @@
    "itemLevel": 21.4375,
    "itemLevelEquipped": 21.0625,
    "lastSeen": "2025-11-12T00:00:00.000Z",
+   "firstSeen": "2025-10-09T08:53:20.000Z",
    "location": {
     "zone": "Wetlands",
     "subzone": "Menethil Harbor",
@@ -87,7 +88,10 @@
     "spells": "2025-11-11T23:50:00.000Z",
     "recipes": "2025-11-11T22:26:40.000Z",
     "trainers": "2025-11-10T18:40:00.000Z",
-    "legacyChallenges": "2025-11-11T23:50:00.000Z"
+    "legacyChallenges": "2025-11-11T23:50:00.000Z",
+    "mail": "2025-11-11T23:55:00.000Z",
+    "lockouts": "2025-11-11T23:33:20.000Z",
+    "cooldowns": "2025-11-11T23:16:40.000Z"
    },
    "containers": [
     {
@@ -450,6 +454,103 @@
       ]
      }
     ]
+   },
+   "mail": {
+    "at": 1762905300,
+    "total": 3,
+    "list": [
+     {
+      "expiresAt": 1764370800,
+      "kind": "sold",
+      "money": 47500,
+      "items": []
+     },
+     {
+      "expiresAt": 1765458000,
+      "kind": "own",
+      "items": [
+       {
+        "id": 2589,
+        "link": "|cffffffff|Hitem:2589::::::::24:::::::|h[Linen Cloth]|h|r",
+        "name": "Linen Cloth",
+        "count": 20,
+        "quality": 1,
+        "icon": 132889
+       }
+      ]
+     },
+     {
+      "expiresAt": 1763182800,
+      "returns": true,
+      "cod": true,
+      "items": [
+       {
+        "id": 2770,
+        "name": "Copper Ore",
+        "count": 10,
+        "quality": 1,
+        "icon": 134566
+       }
+      ]
+     }
+    ],
+    "money": 47500
+   },
+   "lockouts": {
+    "at": 1762904000,
+    "list": [
+     {
+      "name": "Scarlet Monastery",
+      "map": 189,
+      "difficulty": 1,
+      "raid": false,
+      "resetAt": 1762920000,
+      "killed": 2,
+      "total": 4,
+      "bosses": [
+       {
+        "name": "Interrogator Vishas",
+        "killed": true
+       },
+       {
+        "name": "Bloodmage Thalnos",
+        "killed": true
+       },
+       {
+        "name": "Houndmaster Loksey",
+        "killed": false
+       },
+       {
+        "name": "Arcanist Doan",
+        "killed": false
+       }
+      ]
+     }
+    ]
+   },
+   "cooldowns": {
+    "at": 1762903000,
+    "list": [
+     {
+      "spellId": 11479,
+      "name": "Transmute: Iron to Gold",
+      "profession": "Alchemy",
+      "readyAt": 1762990000,
+      "duration": 82800
+     },
+     {
+      "spellId": 11480,
+      "name": "Transmute: Mithril to Truesilver",
+      "profession": "Alchemy"
+     },
+     {
+      "itemId": 15846,
+      "name": "Salt Shaker",
+      "profession": "Leatherworking",
+      "readyAt": 1763100000,
+      "duration": 259200
+     }
+    ]
    }
   },
   {
@@ -471,6 +572,7 @@
    "itemLevel": 6.5,
    "itemLevelEquipped": 6.5,
    "lastSeen": "2025-11-10T00:00:00.000Z",
+   "firstSeen": "2025-10-20T22:40:00.000Z",
    "location": {
     "zone": "Elwynn Forest",
     "subzone": "Goldshire",

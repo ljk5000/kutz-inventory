@@ -4,8 +4,8 @@ These JSON Schema 2020-12 files describe the local exporter's output. The Compan
 
 | Schema | Version | Contents |
 | --- | --- | --- |
-| `inventory-export.v3.schema.json` | **3.16.0**, default | Inventory, selected character records, Legacy Trees, Legacy challenges, current quest log, tracked raids, crafted history, hearth, retained observations (with quest rewards, kill reputation and disenchanting), the NPC summary (with health and power), item facts and kills per day |
-| `inventory-export.schema.json` | **2.1.0**, `--format 2` | Broader character profile including stats/sheet/talents/reputation/PvP, without raids/observations/crafted/hearth/questLog |
+| `inventory-export.v3.schema.json` | **3.17.0**, default | Inventory, selected character records, Legacy Trees, Legacy challenges, current quest log, mailbox, saved instances, profession cooldowns, first seen, tracked raids, crafted history, hearth, retained observations (with quest rewards, kill reputation and disenchanting), the NPC summary (with health and power), item facts and kills per day |
+| `inventory-export.schema.json` | **2.1.0**, `--format 2` | Broader character profile including stats/sheet/talents/reputation/PvP, without raids/observations/crafted/hearth/questLog/mail/lockouts/cooldowns/firstSeen |
 | `auction-scan.schema.json` | **1.2.0** | One realm/auction house's prices and optional exact stack supply |
 | `quest-cache.schema.json` | **1.0.0** | Quest facts from the game client's `questcache.wdb` (no quest text), sent by Companion 0.12.8 |
 | `inventory-export.v1.schema.json` | Historical 1.x | Older inventory with crafting estimates and AH prices; current tools do not write it |
@@ -34,7 +34,7 @@ Common character fields include identity (`key`, `name`, optional `surname`, rea
 
 Format 3 removes `stats`, `sheet`, ordinary `talents`, `spec`, `role`, `reputation`, `pvp`, `achievementPoints`, and their associated update stamps (`stats`, `sheet`, `talents`, `reputation`, `pvp`). 3.0.0 to 3.13.0 also removed `statistics` and its stamp; 3.14.0 exports them again, because the receiving site has no other source for them, so a reader must treat a 3.x character without `statistics` as not exported rather than as having none. Equipped items reduce to `{ slotId, id, link }`; links can still contain enchant/suffix IDs. This reduces duplicate profile data for a receiving site that obtains it elsewhere; **the exporter itself never fetches a profile API**. The addon still records these fields locally; format 2 retains them.
 
-Format 3 additionally exports `raids` (an empty array if none recorded), `observations` when valid retained events exist, and optional character `crafted`, `hearth`, `questLog` and (3.16.0) `legacyChallenges`. Turning off observation recording does not remove existing observations from export. Format 2 never includes these six additions. Both current formats support `legacyTree`.
+Format 3 additionally exports `raids` (an empty array if none recorded), `observations` when valid retained events exist, and optional character `crafted`, `hearth`, `questLog`, (3.16.0) `legacyChallenges` and (3.17.0) `firstSeen`, `mail`, `lockouts` and `cooldowns`. Turning off observation recording does not remove existing observations from export. Format 2 never includes these additions. Records set aside with `/kinv forget` (`KutzInventoryDB.forgotten`, 1.24.0) are never exported in either format. Both current formats support `legacyTree`.
 
 Inventory 2.0 removed per-character computed `crafting`, plus AH/buy-price fields from inventory `prices`. Profit/levelling estimates remain a local report from `buildAll`, not an uploaded inventory section. Auction data are separate documents.
 
@@ -117,6 +117,51 @@ Optional `characters[].legacyChallenges` (KutzInventory 1.23.0, format 3.x only)
 ```
 
 Absent means not recorded (older addon, a client without the achievement functions, or no achievement answered yet), never "none done". `GetAchievementInfo` returns the date as month, day, year (11, 12, 26 is `2026-11-12`; checked on build 71139), and an empty `earnedBy` with `wasEarnedByMe: true` is a completion by this character: `earnedBy` is then absent, never "unknown". The data was there about 4 s after login. The addon reads the list 16 s after login, after `RECEIVED_ACHIEVEMENT_LIST`, `ACHIEVEMENT_EARNED`, `CRITERIA_EARNED` and `CRITERIA_UPDATE` (one read per 30 s at most, coalesced, never in combat: a read that comes due in combat waits for combat to end), on `/kinv scan`, and at a pre-logout checkpoint when a read is waiting. It saves only when the reading differs from the saved one, so `at` is when something last changed; a read in which no achievement answered keeps the saved reading. Secret, missing or wrongly typed values leave the field out (an achievement without a boolean `completed` is left out whole). The exporter drops duplicate ids, entries whose `set` does not fit the id, invalid criteria and impossible dates, enforces the 130-entry and 40-criteria caps, and omits the field from format 2 (format 2's open `updated` still passes the `legacyChallenges` stamp through, as it does `questLog`'s). The addon holds only ids; names and rewards come from the receiving site's own dataset.
+
+### Mailbox, saved instances, cooldowns and first seen (3.17.0)
+
+Optional, KutzInventory 1.24.0, format 3.x only. Times are Unix seconds except `firstSeen` (ISO, like `lastSeen`). Each is absent when not recorded; each `at` moves only when a read changed the content (also `updated.mail`, `updated.lockouts`, `updated.cooldowns`).
+
+```text
+firstSeen?: ISO time               when the addon first made this character's record (1.24.0 or later on that install; never
+                                   backfilled); with two files holding the character, the earliest. Display only
+mail?: {                           read while the mailbox is open (private: the owner's items and money)
+  at:     integer 1-100000000000
+  total?: integer >= 0             mails on the server (GetInboxNumItems' 2nd return), can exceed the 50 listed
+  money?: integer >= 1             the list's money added up, copper; absent when none
+  list: [ 0-50 of {                inbox order; [] = read, no mail
+    expiresAt: integer             read time + days left (GetInboxHeaderInfo return 7), rounded to the hour; a re-read
+                                   within 2 hours keeps the saved value
+    returns?:  true                goes back to its sender on expiry (InboxItemCanDelete false)
+    kind?:     "sold" | "won" | "own"   GetInboxInvoiceInfo seller / buyer, or sent by another of the owner's characters
+    cod?:      true                cash on delivery (the amount is never recorded)
+    money?:    integer >= 1        copper on the mail
+    items: [ 0-16 of { id, count, link?, name?, quality?, icon? } ]
+  } ]
+}
+lockouts?: {                       the Raid Info list (GetSavedInstanceInfo), read on UPDATE_INSTANCE_INFO
+  at:   integer 1-100000000000
+  list: [ 0-30 of {                game order; [] = read, saved to nothing; locked entries only
+    name: string 1-120, map?: integer >= 1 (return 14), difficulty?: integer >= 0, raid: boolean,
+    resetAt: integer               read time + seconds left; a re-read within 5 minutes keeps the saved value
+    killed?, total?: integer >= 0  encounters done / in the instance (killed <= total)
+    bosses?: [ 1-40 of { name, killed: boolean } ]   only when every encounter answered
+  } ]
+}
+cooldowns?: {                      profession cooldowns of an hour or more, and the Salt Shaker (item 15846)
+  at:   integer 1-100000000000
+  list: [ 1-60 of {                spells by id, then items by id; each id once
+    spellId | itemId: integer >= 1 exactly one of the two
+    name?: string, profession?: string
+    readyAt?:  integer             when it can be used again; absent = your profession window said it is ready (a time
+                                   that has passed also means ready)
+    duration?: integer >= 1        full cooldown in seconds, when the game said
+    group?:    integer >= 1        shared cooldown category (310: every transmute)
+  } ]
+}
+```
+
+No mail field names a person: no sender, subject, letter text or COD amount is read into the saved file, and `kind` is one of three words. The addon never calls `GetInboxText` (which marks a letter read) or any call that takes, returns or deletes mail. A cooldown is marked ready only by `C_TradeSkillUI.GetRecipeCooldown` with your own profession window open; spell and item cooldown calls that answer 0 change nothing, because they may simply not know (after a relog, for example).
 
 ### Raids (3.1.0)
 
