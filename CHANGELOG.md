@@ -2,7 +2,7 @@
 
 ## KutzInventory 1.24.0
 
-Export 3.17.0: every addition is optional; nothing 3.16.0 had changes meaning or goes away. Format 2 (2.1.0) and auction scans (1.2.0) are unchanged. Not released yet: no Companion build bundles it. Built against the client's documented calls and fake-client checks only; the KutzProbe tests that check each call in the game are listed under "Not verified in the game yet".
+Export 3.17.0: every addition is optional; nothing 3.16.0 had changes meaning or goes away. Format 2 (2.1.0) and auction scans (1.2.0) are unchanged. Companion 0.12.9 (below) bundles it. Built against the client's documented calls and fake-client checks only; the KutzProbe tests that check each call in the game are listed under "Not verified in the game yet".
 
 - **What waits in the mailbox** (`characters[].mail`): read while the mailbox is open, after the game's inbox update. Per mail: when it expires (`expiresAt`, Unix seconds), whether it goes back to its sender instead (`returns`), its kind (`sold` an auction sale, `won` an auction won, `own` from another of your characters, else none), a `cod` flag, the copper on it and its items (id, link, name, count, quality, icon). Plus the server's mail count (`total`, which can exceed the 50 listed) and the money added up. **Never** a sender's name, a subject, a letter's text or a cash-on-delivery amount; the addon never calls `GetInboxText` (which marks a letter read) or anything that takes, returns or deletes mail, and `tools/check_mail.js` proves it in the code and at run time. A read the client did not answer in full saves nothing; an expiry read again within 2 hours stays as saved. At most 50 mails and 16 items each. Private: your items and money.
 - **Saved instances** (`characters[].lockouts`): the Raid Info list, asked for with `RequestRaidInfo` 5 s after login and after a boss kill and read on the game's answer. Per lockout: name, map id, difficulty, raid or dungeon, when it resets (`resetAt`, Unix seconds; kept as saved when a new reading is within 5 minutes), encounters done and in total, and each boss when every one answered. An empty list means "read: saved to nothing". At most 30.
@@ -11,6 +11,10 @@ Export 3.17.0: every addition is optional; nothing 3.16.0 had changes meaning or
 - **`/kinv forget`** for a character you deleted: `/kinv forget` lists the records, `/kinv forget <number or name>` says what forgetting does, `/kinv forget <number or name> confirm` sets the record aside (in `KutzInventoryDB.forgotten`, never deleted) so the next upload no longer has it, and `/kinv forget undo <name>` brings it back. The character you are playing is refused. The set-aside key stays taken (a new character of the same name gets its own key, so the site never mixes their history), its unlearned-recipe lists keep their shared records, and logging in on it brings it back by itself (said in chat).
 - **Item links on drops, vendors, rolls and mail are kept again.** WoW Forever writes an item link's quality as a number (`|cnIQ2:|Hitem:...`) where older clients wrote a colour (`|cff1eff00|Hitem:...`). The short link the addon keeps only read the colour form, so on this client no recorded item had one: an item cr0m's catalog did not know arrived without its name and quality. Both forms are read now; the saved and exported link is unchanged (`|cffRRGGBB|Hitem:<id>|h[Name]|h|r`), so the export format does not move. Events recorded before this keep no link.
 - Existing installs: nothing to do; the new sections fill as you open the mailbox, finish an instance and open a profession window.
+
+## Companion 0.12.9
+
+- Bundles KutzInventory 1.24.0 and sends inventory export 3.17.0, so each character's mailbox, saved instances, profession cooldowns and first-seen date reach cr0m. The Companion's own behaviour is as in 0.12.8.
 
 ## KutzInventory 1.23.0
 
