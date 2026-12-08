@@ -1,5 +1,13 @@
 # Release notes
 
+## Companion 0.13.0
+
+- Reads each account's `WTF/Account/<account>/SavedVariables/KutzGold.lua` (when the KutzGold addon is installed) without executing it and uploads it as gzipped JSON to `POST /api/wow/gold-ledger`, started after the inventory and auction uploads and never waited for (`tools/gold_ledger_sender.js`). A change to `KutzGold.lua` alone triggers a run without re-uploading an unchanged inventory.
+- **Only trading data is sent, never character GUIDs:** `meta`, `owned`, `ledger`, `balance`, and of `probe` only `fullAt`, `client.build` and `deposits`. `chars` (which holds character GUIDs), `seen`, `pending`, `lastError`, the rest of `probe`, and every `link` field inside `owned[*].rows[*]` and `ledger[*]` are stripped before sending. Files over 8 MB or not `KutzGoldDB` format 1 are skipped quietly.
+- Tracks accepted and rejected document SHA-256 hashes per saved file in `inventory.json.gold-ledger-sent.json` (bound to site origin and username; no API key, path or account folder name). Unchanged documents are not re-sent.
+- HTTP 404/405 (feature hidden for the user or older site) is silent, records nothing and waits 6 hours before asking again; 400/413/422 records that document hash as rejected until the file changes; 401/403/426 stops asking for the rest of the session without throwing; 429 waits `Retry-After` (capped at 60 s) up to 3 attempts; 5xx and connection errors wait for the next run. Everyone without KutzGold installed notices nothing.
+- Bundles KutzInventory 1.24.0 and sends inventory export 3.17.0.
+
 ## KutzInventory 1.24.0
 
 Export 3.17.0: every addition is optional; nothing 3.16.0 had changes meaning or goes away. Format 2 (2.1.0) and auction scans (1.2.0) are unchanged. Companion 0.12.9 (below) bundles it. Built against the client's documented calls and fake-client checks only; the KutzProbe tests that check each call in the game are listed under "Not verified in the game yet".

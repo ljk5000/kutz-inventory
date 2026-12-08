@@ -6,6 +6,7 @@ const { createOutbox } = require("../tools/upload_outbox");
 const { ackContext, parseAck, mergeMarks, trimExport, readAckState, writeAckState } = require("../tools/upload_ack");
 const { createAuctionSender } = require("../tools/auction_sender");
 const { createQuestCacheSender, questCacheContext } = require("../tools/quest_cache_sender");
+const { createGoldLedgerSender, goldLedgerContext, findGoldLedgerFiles } = require("../tools/gold_ledger_sender");
 const { createExportQueue } = require("../tools/export_queue");
 const { acquireOutputLock } = require("../tools/output_lock");
 const transport = require("./transport");
@@ -17,7 +18,7 @@ function savedFiles(game) {
 // Linking Battle.net on cr0m does not touch the game file, so after a link refusal the session tries again on its own.
 const RESUME_AFTER_MS = 5 * 60 * 1000;
 const { COMPANION_VERSION } = require("./version");
-async function createSession({ game, output, base, key, username = "", companionVersion = COMPANION_VERSION, report, upload = transport.upload, uploadAuctions = transport.uploadAuctions, uploadQuestCache = transport.uploadQuestCache, interval = 1000, resumeAfterMs = RESUME_AFTER_MS, auctionGapMs = 10500, sendInventory = true, sendAuctions = true, sendQuestCache = true }) {
+async function createSession({ game, output, base, key, username = "", companionVersion = COMPANION_VERSION, report, upload = transport.upload, uploadAuctions = transport.uploadAuctions, uploadQuestCache = transport.uploadQuestCache, uploadGoldLedger = transport.uploadGoldLedger, interval = 1000, resumeAfterMs = RESUME_AFTER_MS, auctionGapMs = 10500, sendInventory = true, sendAuctions = true, sendQuestCache = true, sendGoldLedger = true }) {
   // What this PC shares: its characters (/api/wow/import), auction house prices (/api/wow/auctions), or both.
   // A price-gathering "service" character turns off the first; a player who doesn't share prices, the second.
   if (!sendInventory && !sendAuctions) throw new Error("Choose at least one thing to upload: your characters or auction house prices.");
@@ -54,8 +55,23 @@ async function createSession({ game, output, base, key, username = "", companion
     context: questCacheContext({ origin: base, username }), companion: companionVersion, minGapMs: auctionGapMs, sleep,
   });
   let questCacheTaken = sendQuestCache, questActive = null;
+  // KutzGold (SavedVariables/KutzGold.lua per account): trading data only, started after inventory and auctions and never
+  // waited for. A 404/405 puts only the sender on a 6-hour wait (never stops the whole session); 401/403/426 stops it for
+  // the session. Silent in the tray; state beside the export, no key in it.
+  const goldLedger = createGoldLedgerSender(output + ".gold-ledger-sent.json", doc => uploadGoldLedger(base, key, doc, undefined, abort.signal), {
+    context: goldLedgerContext({ origin: base, username }), minGapMs: auctionGapMs, sleep,
+  });
+  let goldLedgerTaken = sendGoldLedger, goldActive = null;
   let replay = true, deliveredFor = "";
   const fileSignature = files => files.map(f => { const s = fs.statSync(f); return `${f}:${s.mtimeMs}:${s.size}`; }).join("|");
+  const watchSignature = () => {
+    const inv = fileSignature(savedFiles(game));
+    if (!sendGoldLedger) return inv;
+    const gold = findGoldLedgerFiles(game).map(g => {
+      try { const s = fs.statSync(g.file); return `${g.file}:${s.mtimeMs}:${s.size}`; } catch { return ""; }
+    }).filter(Boolean).join("|");
+    return gold ? inv + "||" + gold : inv;
+  };
   async function run() {
     if (blocked || stopped) return;
     if (replay) { if (sendInventory) await outbox.flush(); replay = false; }
@@ -96,6 +112,11 @@ async function createSession({ game, output, base, key, username = "", companion
         .then(sent => { if (sent.unsupported || sent.refused) questCacheTaken = false; }, () => {})
         .then(() => { questActive = null; });
     }
+    if (goldLedgerTaken && !stopped && !goldActive) {
+      goldActive = goldLedger.send(game)
+        .then(sent => { if (sent.refused) goldLedgerTaken = false; }, () => {})
+        .then(() => { goldActive = null; });
+    }
   }
   const clearResume = () => { if (resumeTimer) clearTimeout(resumeTimer); resumeTimer = null; };
   const queue = createExportQueue(() => (active = run().then(() => {
@@ -116,7 +137,7 @@ async function createSession({ game, output, base, key, username = "", companion
   function poll() {
     if (stopped || blocked) return;
     try {
-      const next = savedFiles(game).map(f => { const stat = fs.statSync(f); return `${f}:${stat.mtimeMs}:${stat.size}`; }).join("|");
+      const next = watchSignature();
       if (next !== signature) { signature = next; queue.kick(); }
     } catch { notify({ state: "attention", message: "Game folder unavailable. Restore it or pause and select it again." }); }
   }
@@ -126,7 +147,7 @@ async function createSession({ game, output, base, key, username = "", companion
   return { async stop() {
     if (stopped) return;
     stopped = true; queue.stop(); clearInterval(timer); clearResume(); abort.abort();
-    await active.catch(() => {}); if (questActive) await questActive; await release(); key = "";
+    await active.catch(() => {}); if (questActive) await questActive; if (goldActive) await goldActive; await release(); key = "";
     report({ state: "paused" });
   } };
 }
