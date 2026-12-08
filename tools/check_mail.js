@@ -63,7 +63,8 @@ local c = KutzInventoryDB.chars["Tester-Realm"]
 INBOX = {
   mail({ sender = "Auction House", subject = "Auction successful: Linen Cloth", money = 9500, daysLeft = 29.97, invoice = "seller" }),
   mail({ sender = "Auction House", subject = "Auction won: Silk Cloth", daysLeft = 29.5, invoice = "buyer", items = { item(4306, "Silk Cloth", 20) } }),
-  mail({ sender = "Altone", subject = "stuff for you", daysLeft = 2.2, items = { item(2589, "Linen Cloth", 14), item(2592, "Wool Cloth", 7) } }),
+  mail({ sender = "Altone", subject = "stuff for you", daysLeft = 2.2, items = { item(2589, "Linen Cloth", 14),
+    { name = "Wool Cloth", id = 2592, icon = 102592, count = 7, quality = 1, link = "|cnIQ1:|Hitem:2592::::::::22:1489:::::::::|h[Wool Cloth]|h|r" } } }),
   mail({ sender = "Oldalt-Realm", subject = "from the old one", daysLeft = 10.04, money = 50 }),
   mail({ sender = "Strangerguy", subject = "Secret subject", daysLeft = 3.0, cod = 12345, canDelete = false, items = { item(4338, "Mageweave Cloth", 5, 1) } }),
 }
@@ -87,6 +88,8 @@ check(dump(m.list[1]) == dump({ expiresAt = exp(29.97), kind = "sold", money = 9
 check(dump(m.list[2]) == dump({ expiresAt = exp(29.5), kind = "won", items = { { id = 4306, name = "Silk Cloth", count = 20, quality = 1,
   icon = 104306, link = "|cffffffff|Hitem:4306|h[Silk Cloth]|h|r" } } }), "won (the link in the short form): " .. dump(m.list[2]))
 check(m.list[3].kind == "own" and #m.list[3].items == 2 and m.list[3].items[2].count == 7, "from an alt: own, two items")
+check(m.list[3].items[2].link == "|cffffffff|Hitem:2592|h[Wool Cloth]|h|r",
+  "WoW Forever's quality-number link (|cnIQ1:) is kept in the same short form: " .. tostring(m.list[3].items[2].link))
 check(m.list[4].kind == "own" and m.list[4].money == 50, "a set-aside alt with a realm in its name is still own")
 check(m.list[5].kind == nil and m.list[5].cod == true and m.list[5].returns == true and m.list[5].money == nil, "stranger: no kind, cod flag, returns")
 for _, x in ipairs(m.list) do check(x.expiresAt % 3600 == 0, "expiry on the hour") end

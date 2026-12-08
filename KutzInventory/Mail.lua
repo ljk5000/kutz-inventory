@@ -1,6 +1,6 @@
 -- KutzInventory / Mail (1.24.0): what waits in this character's mailbox, read while the mailbox is open.
 --
--- chars[key].mail = { at, total, list = { mail, ... } }, the mails in the inbox's order (at most 50, what the client lists):
+-- chars[key].mail = { at, total, list = { mail, ... } }, the mails in the inbox's order (the first 50; this client can list more):
 --   mail = { expiresAt, returns = true|nil, kind = "sold"|"won"|"own"|nil, cod = true|nil, money = copper|nil,
 --            items = { { id, link, name, count, quality, icon }, ... } }   (at most 16 items)
 --   expiresAt  time() + days left, rounded to the hour; the same mail read again keeps its saved time when the new one
@@ -65,12 +65,21 @@ local function Own(sender, realm)
     return false
 end
 
+-- An item link's colour as rrggbb. WoW Forever writes the item's quality instead of a colour, "|cnIQ2:|Hitem:..." (2 =
+-- uncommon); older links write the colour itself, "|cff1eff00|Hitem:...". The short link keeps the colour form for both.
+local QUALITY_COLOUR = { [0] = "9d9d9d", "ffffff", "1eff00", "0070dd", "a335ee", "ff8000", "e6cc80", "00ccff" }
+local function LinkColour(link)
+    local colour = link:match("|c[fF][fF](%x%x%x%x%x%x)")
+    if colour then return colour:lower() end
+    local quality = link:match("|cnIQ(%d):")
+    return quality and QUALITY_COLOUR[tonumber(quality)] or nil
+end
 local function Short(link)                     -- "|cffRRGGBB|Hitem:<id>|h[Name]|h|r", or nil
     if type(link) ~= "string" then return nil end
-    local colour, id = link:match("|c[fF][fF](%x%x%x%x%x%x)"), link:match("|Hitem:(%d+)")
+    local colour, id = LinkColour(link), link:match("|Hitem:(%d+)")
     local name = link:match("|h%[([^%]|]+)%]|h")
     if not (colour and id and name) or #name > 120 then return nil end
-    return "|cff" .. colour:lower() .. "|Hitem:" .. id .. "|h[" .. name .. "]|h|r"
+    return "|cff" .. colour .. "|Hitem:" .. id .. "|h[" .. name .. "]|h|r"
 end
 
 local function Kind(i, sender, realm)

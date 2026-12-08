@@ -318,13 +318,23 @@ local function ItemId(link)
     return type(link) == "string" and tonumber(link:match("|Hitem:(%d+)") or link:match("^item:(%d+)")) or nil
 end
 
+-- An item link's colour as rrggbb. WoW Forever writes the item's quality instead of a colour, "|cnIQ2:|Hitem:..." (2 =
+-- uncommon); older links write the colour itself, "|cff1eff00|Hitem:...". The short link keeps the colour form for both.
+local QUALITY_COLOUR = { [0] = "9d9d9d", "ffffff", "1eff00", "0070dd", "a335ee", "ff8000", "e6cc80", "00ccff" }
+local function LinkColour(link)
+    local colour = link:match("|c[fF][fF](%x%x%x%x%x%x)")
+    if colour then return colour:lower() end
+    local quality = link:match("|cnIQ(%d):")
+    return quality and QUALITY_COLOUR[tonumber(quality)] or nil
+end
+
 -- An item link cut down to the item's own facts: "|cffa335ee|Hitem:19019|h[Thunderfury]|h|r", or nil. A copy with a
 -- random suffix keeps what names the suffix and nothing else (1.21.0, Facts.lua): the link's suffix id and bonus ids,
 -- "|cff1eff00|Hitem:6560::::::::::::1:12729|h[Soldier's Shield of Intellect]|h|r": still item 6560, one item. Every item
 -- that passes here is also met by Facts.lua, which reads its facts once.
 local function ShortLink(link)
     if type(link) ~= "string" then return nil end
-    local colour, id = link:match("|c[fF][fF](%x%x%x%x%x%x)"), link:match("|Hitem:(%d+)")
+    local colour, id = LinkColour(link), link:match("|Hitem:(%d+)")
     local name = link:match("|h%[([^%]|]+)%]|h")
     if not (colour and id and name) or #name > 120 then return nil end
     local tail = ""
@@ -332,7 +342,7 @@ local function ShortLink(link)
         local ok, t = pcall(ns.Facts.Met, link)
         if ok and type(t) == "string" then tail = t end
     end
-    return "|cff" .. colour:lower() .. "|Hitem:" .. id .. tail .. "|h[" .. name .. "]|h|r"
+    return "|cff" .. colour .. "|Hitem:" .. id .. tail .. "|h[" .. name .. "]|h|r"
 end
 
 ---------------------------------------------------------------------------
