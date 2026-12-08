@@ -4,7 +4,7 @@ KutzInventory records your characters' possessions, professions and activity in 
 
 The addon works on its own. Retail and Classic are not supported targets. It has no desktop network access; uploading requires a separate action outside the game.
 
-**Release versions:** KutzInventory **1.24.0** (export 3.17.0) and Companion **0.12.9**. See [release notes](CHANGELOG.md).
+**Release versions:** KutzInventory **1.24.0** (export 3.17.0) and Companion **0.13.0**. See [release notes](CHANGELOG.md).
 
 - [Install the addon](#install-the-addon)
 - [Features and commands](#features-and-commands)
@@ -139,7 +139,7 @@ The addon sends no HTTP requests. Its auction/item API queries go through the ga
 | --- | --- | --- |
 | Companion **Get key** | Opens a browser; the browser handles sign-in | Configured site `/private/settings#wow-upload-key` |
 | Companion **Connect / save** | Bearer key for account verification, no inventory | `GET /api/wow/identity` |
-| Companion **Start**, or a later configured resume | Bearer key and selected data immediately (including pending snapshots), then on game saves/retries; then the new or changed quests of the game's quest cache (0.12.8) | `POST /api/wow/import` and/or `POST /api/wow/auctions`; `POST /api/wow/quest-cache` |
+| Companion **Start**, or a later configured resume | Bearer key and selected data immediately (including pending snapshots), then on game saves/retries; then the new or changed quests of the game's quest cache (0.12.8) and, if KutzGold is installed, its trading data (0.13.0) | `POST /api/wow/import` and/or `POST /api/wow/auctions`; `POST /api/wow/quest-cache`; `POST /api/wow/gold-ledger` |
 | CLI with `--upload` | Bearer key and selected export data; immediately, then on saves/retries with `--watch`; the quest cache unless `--no-quest-cache` | `WOW_IMPORT_URL`; auctions use `WOW_AUCTIONS_URL` or the import URL with trailing `/import` replaced by `/auctions`; the quest cache `WOW_QUEST_CACHE_URL` or `/quest-cache` likewise |
 | CLI without `--upload` | Nothing | Local JSON files only |
 
@@ -150,6 +150,8 @@ The Companion reads **all accounts** under the selected client's `WTF/Account`, 
 Auction documents have realm/region/house, scan times and item prices/supply, without character names, player GUIDs or account-folder names. They are still authenticated uploads linked to your key.
 
 From Companion 0.12.8 the uploader also reads the game's own quest cache, `Cache/WDB/<locale>/questcache.wdb` (written by the client, not by the addon), once per run and read-only, and sends the quest facts in it: id, levels, zone or category, quest kind, next quest, XP difficulty and multiplier, money, reward spell, start item, reward items, choices, reputation and currencies. Quest text and anything about the player (character, account, realm, folder, key) are never in these documents, but the set of quest ids says roughly which quests the client has been shown, and the upload is linked to your key. Only quests the site has not yet accepted in that form are sent; the hashes of accepted ones stay in `inventory.json.quest-cache-sent.json`. To leave it out: the CLI takes `--no-quest-cache`; the Companion has **Upload quest facts from the game's cache** in Settings (default on).
+
+From Companion 0.13.0 the uploader also reads each account's `WTF/Account/<account>/SavedVariables/KutzGold.lua` if the KutzGold addon is installed (read-only, parsed without executing Lua, skipped if missing or over 8 MB) and sends it as gzipped JSON to `POST /api/wow/gold-ledger`. Only KutzGold's trading data is sent (`meta`, `owned`, `ledger`, `balance`, and of `probe` only `fullAt`, `client.build` and `deposits`): `chars` (which holds the character GUID), `seen`, `pending`, `lastError`, the rest of `probe`, and every `link` field inside `owned[*].rows[*]` and `ledger[*]` are never sent. Accepted and rejected document hashes stay in `inventory.json.gold-ledger-sent.json` (no API key, path or account folder name); if the site does not offer the feature for your account (HTTP 404/405), it stays quiet and waits 6 hours before asking again.
 
 The raw Lua file, Windows account name, game-folder path and settings file are not sent as upload fields. See [schemas and field privacy](schema/README.md); inspect local exports before sending them.
 
@@ -163,7 +165,7 @@ The raw Lua file, Windows account name, game-folder path and settings file are n
 4. Inventory failures keep a pending snapshot. Network/408/429/server failures retry with delays of 1–60 seconds; auction requests are spaced at least 10.5 seconds apart, with bounded `Retry-After` handling. Account-link refusals retry every five minutes and on saves. Rejected keys stop the session's requests until corrected. Each new auction scan is sent once according to local acknowledgement state.
 5. **Pause** stops watching/retries and is remembered. Closing/minimizing Settings keeps the tray app alive; **Exit Companion** stops the worker. A request already received by the service may still complete.
 
-Settings and unencrypted private exports live in `%LOCALAPPDATA%/KutzUI/Companion`: `settings.json`, `inventory.json`, `auction-scans.json`, `inventory.json.pending.json` while unsent, and `inventory.json.auctions-sent.json`. Temporary writes may leave `.tmp` files. A loopback TCP listener on `127.0.0.1` acts only as an exporter lock and immediately closes connections.
+Settings and unencrypted private exports live in `%LOCALAPPDATA%/KutzUI/Companion`: `settings.json`, `inventory.json`, `auction-scans.json`, `inventory.json.pending.json` while unsent, `inventory.json.ack.json`, `inventory.json.auctions-sent.json`, `inventory.json.quest-cache-sent.json` and `inventory.json.gold-ledger-sent.json`. Temporary writes may leave `.tmp` files. A loopback TCP listener on `127.0.0.1` acts only as an exporter lock and immediately closes connections.
 
 With **Remember securely**, `CredentialStore.cs` saves a generic credential for the current Windows user under `KutzUI.Companion/<site-origin>`. The key is passed to the worker through stdin and kept in process memory; it is not written in exports/settings or command-line arguments. Without Remember it lasts for the app session. Credential Manager does not protect against software running as your Windows user.
 

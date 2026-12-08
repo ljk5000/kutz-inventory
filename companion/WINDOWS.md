@@ -2,9 +2,11 @@
 
 This is the uploader called KutzUploader on wow.cr0m.com. The portable package targets Windows 10/11 x64, includes its Node runtime, and uses Windows .NET Framework for the settings/tray UI. No separate Node/npm install or administrator access is needed. Addon and bundle versions are independent: `build.json` identifies the app build; `AddOns/KutzInventory/KutzInventory.toc` identifies the included addon.
 
-## Companion 0.12.9 · KutzInventory 1.24.0
+## Companion 0.13.0 · KutzInventory 1.24.0
 
-This release bundles KutzInventory 1.24.0 and sends export 3.17.0: what waits in each character's mailbox (never a sender or subject), the instances it is saved to, its profession cooldowns and when the addon first saw it. Nothing else about the app changes.
+This release also reads `SavedVariables/KutzGold.lua` (when KutzGold is installed) and uploads only its trading data to `POST /api/wow/gold-ledger`—never character GUIDs (`chars`), item links, `seen`, `pending`, `lastError` or the rest of `probe`. It runs after the inventory and auction uploads, stays quiet if KutzGold is not installed or the site does not offer the feature for your account (waiting 6 hours after HTTP 404/405), and bundles KutzInventory 1.24.0 (export 3.17.0).
+
+Companion 0.12.9 bundles KutzInventory 1.24.0 and sends export 3.17.0: what waits in each character's mailbox (never a sender or subject), the instances it is saved to, its profession cooldowns and when the addon first saw it. Nothing else about the app changes.
 
 Companion 0.12.8 also uploads the quest facts in the game's own quest cache (`Cache/WDB/<locale>/questcache.wdb`): rewards, levels, zones and quest chains, never quest text and nothing about you. It sends only quests that are new or changed since the site last accepted them, after the inventory and auction uploads, and is quiet if the site does not take them yet. See [What runs, reads and sends](#what-runs-reads-and-sends).
 
@@ -31,6 +33,8 @@ Auction documents include realm/house, scan times, item names/categories/prices,
 
 From 0.12.8, after the inventory and auction uploads of each run, the worker also reads the game's own quest cache, `Cache/WDB/<locale>/questcache.wdb` in the selected game folder, once and read-only, and sends gzipped quest-cache documents to `POST /api/wow/quest-cache` with the same key. Each quest is sent as its id, level and minimum level, the zone or category it is filed under, its kind (elite, dungeon, raid…), the next quest in its chain, the XP difficulty and multiplier, money, reward spell, the item given at the start, reward items and choices, reputation and currencies. **Quest text is never read or sent**, nor any character, account, realm or folder name: the cache holds every quest the client has asked the server about, so the list says roughly which quests your characters have seen, and the site can link it to your key. Only quests new or changed since the site last accepted them are sent (at most 500 per request); a file of an unknown client build or layout, or one the game is still writing, is skipped. A site that does not take quest caches yet (HTTP 404) gets one log line and is not asked again until the next Start. There is no tray switch for it yet; **Pause** stops it with everything else, and the CLI leaves it out with `--no-quest-cache`.
 
+From 0.13.0, when KutzGold is installed, the worker also reads each account's `SavedVariables/KutzGold.lua` (read-only, parsed without executing Lua, skipped if over 8 MB) and sends gzipped JSON to `POST /api/wow/gold-ledger` after the inventory and auction uploads. Only trading data is sent (`meta`, `owned`, `ledger`, `balance`, and of `probe` only `fullAt`, `client.build` and `deposits`); `chars` (character GUIDs), `seen`, `pending`, `lastError`, the rest of `probe` and item links are never sent. A change to `KutzGold.lua` alone triggers an upload without re-sending unchanged inventory. If the site answers HTTP 404/405, nothing is recorded, no message is shown, and the uploader waits 6 hours before asking again.
+
 The app does the tray/settings, credential storage, conversion, upload/retry and optional startup described here. It has no self-updater, telemetry endpoint, gameplay automation, game-memory reader, unrelated-folder search, installed service or remote-code download. It runs with your normal Windows user's filesystem/network rights, not in a sandbox.
 
 ## Retries, tray and startup
@@ -55,6 +59,7 @@ Windows sign-in startup is **off by default** and requires a remembered key. Whe
 - `inventory.json.ack.json`: server observation-acknowledgement marks, never the key.
 - `inventory.json.auctions-sent.json`: acknowledged/rejected scan times and rejection reasons.
 - `inventory.json.quest-cache-sent.json`: a short hash per quest the site accepted, per client build and locale, and the fingerprints of rejected quest-cache documents; never the key. Deleting it sends the whole quest cache once more. Interrupted writes can leave `.tmp` files.
+- `inventory.json.gold-ledger-sent.json`: SHA-256 hashes of accepted and rejected `KutzGold.lua` documents per saved file, bound to site origin and username; never the key, path or account folder name. Deleting it sends the file once more.
 
 **Remember securely** stores the key and verified username in the current user's Windows Credential Manager as a generic credential named `KutzUI.Companion/<lowercase-site-origin>` using `CredentialStore.cs`. Unchecking Remember removes that site's saved key after verification; the session copy stays in process memory. Credential Manager is not protection against software running as your Windows user. Exports use ordinary filesystem permissions and are not encrypted. A `127.0.0.1` TCP listener on a path-derived port from 10000–29999 serves only as an exporter lock and closes connections immediately.
 

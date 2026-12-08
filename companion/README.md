@@ -1,6 +1,6 @@
 # KutzUI Companion (KutzUploader)
 
-**Companion 0.12.9 bundles KutzInventory 1.24.0.** See [release notes](../CHANGELOG.md) for the public release.
+**Companion 0.13.0 bundles KutzInventory 1.24.0.** See [release notes](../CHANGELOG.md) for the public release.
 
 The Windows tray app uploads KutzInventory saves to [wow.cr0m.com](https://wow.cr0m.com), the optional receiving website. The site calls it **KutzUploader**; its launcher is **KutzUICompanion.exe**. The addon is usable without uploading. Read the [full addon/data guide](../README.md) before sharing a game client used by several people.
 
@@ -21,8 +21,8 @@ A legacy saved origin of `https://cr0m.com` migrates to `https://wow.cr0m.com` o
 
 1. Connect/Start calls `GET /api/wow/identity` with the bearer key. Connect alone sends no inventory. The app remembers settings/key only after account verification succeeds.
 2. Start validates the game folder and takes a loopback TCP output lock on `127.0.0.1` (a path-derived port from 10000–29999). This listener closes incoming connections; it serves no API or exports.
-3. The worker reads each account's `KutzInventory.lua` and any sibling `KutzUI.lua` to select the latest addon-monitor report. The converter parses Lua values without executing the saved file. It writes inventory 3.x and an array of auction scans locally, even if only one upload switch is on.
-4. It sends the selected JSON to the configured site, gzipped and authenticated. Existing/pending data are sent at startup. It checks saved-file modification times/sizes every second and coalesces changes for roughly 400 ms before processing. A sibling monitor file change alone does not trigger a scan.
+3. The worker reads each account's `KutzInventory.lua` and any sibling `KutzUI.lua` to select the latest addon-monitor report, plus any sibling `KutzGold.lua` if KutzGold is installed. The converter parses Lua values without executing the saved files. It writes inventory 3.x and an array of auction scans locally, even if only one upload switch is on.
+4. It sends the selected JSON to the configured site, gzipped and authenticated. Existing/pending data are sent at startup. It checks saved-file modification times/sizes (`KutzInventory.lua` and `KutzGold.lua`) every second and coalesces changes for roughly 400 ms before processing. A sibling monitor file change alone does not trigger a scan.
 5. Inventory is saved to an outbox before sending; acknowledgement deletes that pending file. The next session may replay it, including after switching game folders/sites. Pause and inspect/delete old exports while the app is stopped if changing whom/where you share.
 6. While running, transient errors retry at 1, 2, 4… seconds capped at 60 seconds. Auction requests are at least 10.5 seconds apart; 429 responses use `Retry-After` capped at 60 seconds with up to three attempts per send. Each house's scan is skipped once its timestamp has been acknowledged. HTTP 400/413/422 mark that auction scan rejected and skip it until a newer scan exists. Other permanent errors block session requests; correct settings/key and restart uploading. The two recognized account-link refusals keep watching and retry every five minutes or on a game save.
 7. Pause cancels polling/retries and aborts active upload requests. Exit closes stdin, waits for the worker and terminates it if needed. A request the server already received can still finish.
@@ -39,6 +39,7 @@ All app HTTP requests use the configured origin (default `https://wow.cr0m.com`)
 | `POST /api/wow/import` | Start/resume, game saves and retries with character uploads on: bearer key and full inventory 3.x snapshot |
 | `POST /api/wow/auctions` | Start/resume, saves and retries with auction uploads on: bearer key and one newer scan per realm/house |
 | `POST /api/wow/quest-cache` | After the inventory and auctions of each Start/resume and save (0.12.8): bearer key and the new or changed quests of the game's quest cache, at most 500 per request |
+| `POST /api/wow/gold-ledger` | After the inventory and auctions of each Start/resume and save (0.13.0), when `KutzGold.lua` is present: bearer key and KutzGold's trading data (no character GUIDs) |
 | `/private/settings#wow-upload-key` | Get key opens your browser; sign-in is handled there |
 
 The UI requires HTTPS. The worker accepts HTTP loopback for local tests. Redirects are refused and requests time out after 20 seconds. There is no direct Battle.net network call in this app; account linking mentioned in server refusals happens on the website.
@@ -53,6 +54,12 @@ Observations are on by default on a new addon install: loot/quest/vendor/trainer
 - Only new or changed quests are sent. `inventory.json.quest-cache-sent.json` keeps a 12-hex hash of each quest row the site accepted (2xx), per build and locale, bound to a hash of the site origin and account; a rejected document's fingerprint is kept so it is not sent again unchanged. Another build, locale, site or account, or a missing or unreadable state file, sends everything once more.
 - HTTP 404/405: the site does not take quest caches; nothing is recorded and the session stops asking until the next Start. 400/413/422: that document is skipped until its quests change. 401/403/426 and the account-link refusals stop only the quest cache, until the next Start; the inventory and auction uploads report those answers themselves. A 2xx without `{ "ok": true }` records nothing. 429 waits as for auctions; 5xx and network errors wait for the next save. Documents are spaced like auction scans. A quest-cache failure never delays or fails the inventory and auction uploads: it is started after them and never waited for.
 - **Upload quest facts from the game's cache** in Settings switches it (default on, saved as `sendQuestCache`); it goes with either of the other two uploads. **Pause** stops it with them, and the CLI has `--no-quest-cache`.
+
+**Gold ledger (0.13.0).** If the KutzGold addon is installed, the worker also reads each account's `WTF/Account/<account>/SavedVariables/KutzGold.lua` (read-only, parsed without executing Lua, refused if over 8 MB) and sends it as gzipped JSON to `POST /api/wow/gold-ledger` after the inventory and auction uploads (started, never waited for). A missing file is normal and does nothing.
+
+- Only KutzGold's trading data is sent: `meta`, `owned`, `ledger`, `balance`, and of `probe` only `fullAt`, `client.build` and `deposits`. Never sent: `chars` (which holds the character GUID), `seen`, `pending`, `lastError`, the rest of `probe`, and every `link` field inside `owned[*].rows[*]` and `ledger[*]`.
+- `inventory.json.gold-ledger-sent.json` records a SHA-256 of each accepted or rejected document per saved file, bound to a hash of site origin and username (no API key, path or account folder name). An unchanged document is not re-sent; a change to `KutzGold.lua` alone starts a run without re-sending unchanged inventory.
+- HTTP 404/405 (the feature is hidden for your account, or the site is older): silent, nothing recorded, waits 6 hours before asking again. 400/413/422: records that document's hash as rejected until the file changes. 401/403/426: stops gold-ledger uploads for the rest of the session without failing other uploads. 429 waits `Retry-After` (capped at 60 s) up to 3 attempts; 5xx and network errors wait for the next run. **Pause** stops it with the other uploads.
 
 ## Tray controls and startup
 
@@ -70,6 +77,7 @@ Pause is remembered across restarts and preserves the startup preference. Window
 | Same folder: `inventory.json.ack.json` | Server observation-acknowledgement marks (no API key) |
 | Same folder: `inventory.json.auctions-sent.json` | Acknowledged/rejected scan timestamps and rejection reason |
 | Same folder: `inventory.json.quest-cache-sent.json` | Hashes of quests the site accepted per build/locale, rejected document fingerprints (no API key) |
+| Same folder: `inventory.json.gold-ledger-sent.json` | SHA-256 hashes of accepted/rejected `KutzGold.lua` documents per saved file (no API key, path or account name) |
 | Same folder: `.tmp` writes | Temporary files which may remain after interruption |
 | Windows Credential Manager, Generic Credentials: `KutzUI.Companion/<lowercase-site-origin>` | Remembered upload key and server-returned username for your Windows user (`CredentialStore.cs`) |
 | Per-user Windows Run entry | Optional sign-in startup, as above |

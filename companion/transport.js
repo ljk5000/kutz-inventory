@@ -74,4 +74,6 @@ module.exports = {
   uploadAuctions: (base, key, doc, fetcher, signal) => request(base, key, "/api/wow/auctions", doc, fetcher, signal),
   // one quest-cache document (schema/quest-cache.schema.json); a 2xx { ok: true } is the acknowledgement
   uploadQuestCache: (base, key, doc, fetcher, signal) => request(base, key, "/api/wow/quest-cache", doc, fetcher, signal),
+  // one KutzGold saved file (KutzGoldDB, format 1); a 2xx { ok: true, firstAt, seq } is the acknowledgement
+  uploadGoldLedger: (base, key, doc, fetcher, signal) => request(base, key, "/api/wow/gold-ledger", doc, fetcher, signal),
 };

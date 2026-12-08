@@ -7,7 +7,7 @@ const path = require("path");
 const http = require("http");
 const { once } = require("events");
 const { spawn } = require("child_process");
-const { verify, upload, uploadAuctions, endpoint } = require("./transport");
+const { verify, upload, uploadAuctions, uploadGoldLedger, endpoint } = require("./transport");
 const { createSession, COMPANION_VERSION } = require("./session");
 const { acquireOutputLock } = require("../tools/output_lock");
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -594,6 +594,115 @@ test("sendQuestCache false never reads or sends the quest cache", async t => {
   assert.equal(quests.length, 0);
   assert.equal(fs.existsSync(f.output + ".quest-cache-sent.json"), false);
   await session.stop();
+});
+
+function goldLedgerIn(savedDir) {
+  const file = path.join(savedDir, "KutzGold.lua");
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "fixtures", "KutzGold.example.lua"), file);
+  return file;
+}
+
+test("gold ledger goes to /api/wow/gold-ledger after inventory, gzipped, stripped, and a KutzGold.lua-only change triggers it", async t => {
+  const f = await fixture(t);
+  const goldFile = goldLedgerIn(f.saved);
+  const { seen, base } = await serve(t, url => url === "/api/wow/gold-ledger"
+    ? [200, { ok: true, firstAt: 1792627200, seq: 8 }] : [200, { ok: true }]);
+  const events = [];
+  const session = await createSession({ ...f, base, key: "kutz_gold_key", interval: 20, auctionGapMs: 0, sendAuctions: false, sendQuestCache: false, report: e => events.push(e) });
+  t.after(() => session.stop());
+  const gold = () => seen.filter(s => s.url === "/api/wow/gold-ledger");
+  await until(() => gold().length === 1);
+  assert.deepEqual(seen.map(s => s.url), ["/api/wow/import", "/api/wow/gold-ledger"], "the gold ledger went before the inventory");
+  const doc = gold()[0].body;
+  assert.equal(doc.meta.format, 1);
+  assert.equal(doc.ledger.length, 8);
+  assert.equal("chars" in doc, false);
+  assert.equal(JSON.stringify(doc).includes("Player-9999"), false);
+  await until(() => fs.existsSync(f.output + ".gold-ledger-sent.json"));
+  assert.equal(fs.readFileSync(f.output + ".gold-ledger-sent.json", "utf8").includes("kutz_gold_key"), false);
+
+  // Changing only KutzGold.lua triggers a new gold-ledger upload without re-uploading unchanged inventory.
+  fs.writeFileSync(goldFile, fs.readFileSync(goldFile, "utf8").replace('["seq"] = 8,', '["seq"] = 9,'));
+  await until(() => gold().length === 2);
+  assert.equal(gold()[1].body.meta.seq, 9);
+  assert.equal(seen.filter(s => s.url === "/api/wow/import").length, 1, "KutzGold.lua change re-uploaded unchanged inventory");
+  assert.equal(events.some(e => e.state === "attention" || e.state === "retrying"), false);
+  await session.stop();
+});
+
+test("gold ledger 404 leaves the session watching with no message, and uploadGoldLedger handles { ok: true, firstAt, seq }", async t => {
+  const { base: okBase } = await serve(t, () => [200, { ok: true, firstAt: 1792627200, seq: 8 }]);
+  const ack = await uploadGoldLedger(okBase, "kutz_test", { meta: { format: 1, firstAt: 1792627200 } });
+  assert.deepEqual(ack, { ok: true, firstAt: 1792627200, seq: 8 });
+
+  const f = await fixture(t);
+  goldLedgerIn(f.saved);
+  const { seen, base } = await serve(t, url => url === "/api/wow/gold-ledger" ? [404, { error: "Not found" }] : [200, { ok: true }]);
+  const events = [];
+  const session = await createSession({ ...f, base, key: "k", interval: 20, auctionGapMs: 0, sendAuctions: false, sendQuestCache: false, report: e => events.push(e) });
+  t.after(() => session.stop());
+  await until(() => seen.some(s => s.url === "/api/wow/gold-ledger"));
+  f.write("Again");
+  await until(() => seen.filter(s => s.url === "/api/wow/import").length === 2);
+  await delay(200);
+  assert.equal(seen.filter(s => s.url === "/api/wow/gold-ledger").length, 1, "asked again during the 6-hour wait");
+  assert.equal(events.some(e => e.state === "attention" || e.state === "retrying" || e.message), false, JSON.stringify(events));
+  assert.equal(events.at(-1).state, "watching");
+  assert.equal(fs.existsSync(f.output + ".gold-ledger-sent.json"), false);
+  await session.stop();
+});
+
+test("sendGoldLedger false never reads or sends KutzGold.lua, and worker.js forwards the switch", async t => {
+  assert.match(source("worker.js"), /sendGoldLedger: cmd\.sendGoldLedger !== false/);
+  const f = await fixture(t);
+  goldLedgerIn(f.saved);
+  const gold = [], inventory = [];
+  const session = await createSession({ ...f, base: "https://wow.cr0m.com", key: "k", interval: 20, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false, report: () => {},
+    upload: async (_b, _k, d) => { inventory.push(d); return { ok: true }; },
+    uploadGoldLedger: async (_b, _k, d) => { gold.push(d); return { ok: true, firstAt: 1792627200, seq: 8 }; } });
+  t.after(() => session.stop());
+  await until(() => inventory.length === 1);
+  await delay(200);
+  assert.equal(gold.length, 0);
+  assert.equal(fs.existsSync(f.output + ".gold-ledger-sent.json"), false);
+  await session.stop();
+});
+
+test("a slow or refused gold-ledger upload never blocks inventory and stop() waits for it", async t => {
+  for (const status of [401, 403, 426]) {
+    const f = await fixture(t);
+    goldLedgerIn(f.saved);
+    const { seen, base } = await serve(t, url => url === "/api/wow/gold-ledger" ? [status, { error: "refused" }] : [200, { ok: true }]);
+    const events = [];
+    const session = await createSession({ ...f, base, key: "k", interval: 20, auctionGapMs: 0, sendAuctions: false, sendQuestCache: false, report: e => events.push(e) });
+    t.after(() => session.stop());
+    await until(() => seen.some(s => s.url === "/api/wow/gold-ledger"));
+    f.write("Again");
+    await until(() => seen.filter(s => s.url === "/api/wow/import").length === 2);
+    await delay(200);
+    assert.equal(seen.filter(s => s.url === "/api/wow/gold-ledger").length, 1, "asked again after " + status);
+    assert.equal(events.some(e => e.state === "attention" || e.state === "retrying"), false, status + ": " + JSON.stringify(events));
+    await session.stop();
+  }
+  const f = await fixture(t);
+  goldLedgerIn(f.saved);
+  const inventory = [];
+  let asked = 0, settled = false;
+  const session = await createSession({ ...f, base: "https://wow.cr0m.com", key: "k", interval: 20, sendAuctions: false, sendQuestCache: false, report: () => {},
+    upload: async (_b, _k, d) => { inventory.push(d); return { ok: true }; },
+    uploadGoldLedger: (_b, _k, _d, _o, signal) => {
+      asked++;
+      return new Promise((_, reject) => signal.addEventListener("abort", () => {
+        setTimeout(() => { settled = true; reject(Object.assign(new Error("Paused."), { retryable: false })); }, 30);
+      }, { once: true }));
+    } });
+  t.after(() => session.stop());
+  await until(() => asked === 1);
+  f.write("Second");
+  await until(() => inventory.length === 2);
+  assert.equal(asked, 1, "a second gold-ledger send started while one was in flight");
+  await session.stop();
+  assert.equal(settled, true, "stop() returned before in-flight gold-ledger upload finished");
 });
 
 test("Companion version stays consistent across session.js, package.json, package-lock.json and docs", () => {
