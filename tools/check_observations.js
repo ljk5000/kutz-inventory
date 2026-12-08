@@ -782,6 +782,19 @@ do
   print("OK   /kinv track: status, off stops and unregisters, on and yes start it again at once")
 end
 
+-- 3b) WoW Forever's item links name the quality, not a colour ("|cnIQ4:"): the short link is the same colour form
+do
+  local h = fresh(); h.on()
+  h.s.units.target = { guid = MOB, dead = true, level = 62 }
+  h.loot({ { link = "|cnIQ4:|Hitem:17076::::::::60:1489:::::::::|h[X]|h|r", n = 1, from = { MOB, 1 } },
+           { link = "|cnIQ0:|Hitem:18264::::::::60:1489:::::::::|h[Y]|h|r", n = 2, from = { MOB, 2 } },
+           { link = "|cnIQ9:|Hitem:18265::::::::60:1489:::::::::|h[Z]|h|r", n = 1, from = { MOB, 1 } } })
+  local e = h.events()[1]
+  assert(dump(e.items) == "{1={id=17076,link=|cffa335ee|Hitem:17076|h[X]|h|r,n=1},2={id=18264,link=|cff9d9d9d|Hitem:18264|h[Y]|h|r,n=2},"
+         .. "3={id=18265,n=1}}", "quality-number links: " .. dump(e.items))
+  print("OK   loot links written with a quality number (|cnIQ4:) keep the short colour form; an unknown quality keeps no link")
+end
+
 -- 4) loot: one event per source, coin-only opens, area loot, the target fallback, reopen once, skin / herb / mine / fishing / container
 do
   local h = fresh(); h.on()

@@ -208,3 +208,42 @@ The reviewer's list for the 1.24.0 fix round. KutzProbe rev 5 adds every mail sl
 - The first mailbox visit after a game restart: `mail-watch` shows whether the first item's name, link or quality is nil on the first update (a cold item cache); `addon-1240` then shows that the saved mail kept its names.
 - `addon-1240`, relog twice with nothing changed: no `updated.*` time moves (mail, lockouts, cooldowns).
 - `raid-info`: the 14th return of `GetSavedInstanceInfo` (the map id?), and whether `GetSavedInstanceEncounterInfo` names the bosses on the first answer after login.
+
+### 1.24.0: answered without a level 60 (2026-12-08)
+
+Two sources, neither needing a transmute or a raid: Blizzard's own interface code for this client
+([Gethe/wow-ui-source](https://github.com/Gethe/wow-ui-source), branch `forever`, build 1.60.1.71309, the build the
+probe ran on) and the first `mail-watch` run in the game on that build. KutzProbe rev 6 adds `api-docs` (what the client's
+own documentation says these calls return) and `cd-hearth` (the Hearthstone as a stand-in for a long cooldown).
+
+Answered by Blizzard's code, and the same as KutzInventory reads them:
+
+- `GetInboxHeaderInfo` (MailFrame.lua): 3 sender, 5 money, 6 COD, 7 days left, 8 item count, then wasRead, wasReturned,
+  textCreated, canReply, isGM, the first item's count and its link (15 returns). Days left is a fraction of a day: below
+  1 the game shows `daysLeft * 24 * 60 * 60` seconds.
+- `InboxItemCanDelete`: true shows "deleted in", false shows "returned in". `GetInboxInvoiceInfo` 1 is `seller`,
+  `buyer` or `seller_temp_invoice`. The mailbox's interaction type, `Enum.PlayerInteractionType.MailInfo`, is 17.
+- `GetSavedInstanceInfo` has 14 returns and the 14th is the map id (Blizzard_LFGVanilla_Listing.lua reads it as
+  `mapID`); 11 and 12 are the encounters and how many are done. Blizzard's Raid Info frame also calls `GetNumSavedWorldBosses`.
+- `C_TradeSkillUI.GetRecipeCooldown` returns cooldown, isDayCooldown, charges, maxCharges, and nil for a recipe that is
+  not on cooldown (Blizzard_Professions.lua). `C_Spell.GetSpellCooldown` gives `startTime` and `duration`, may return
+  nothing, and is marked secret while cooldowns are restricted. `C_Container.GetItemCooldown` gives start, duration, enable.
+- `GetSavedInstanceEncounterInfo` is not called anywhere in Blizzard's Forever code; its returns (boss name, file id,
+  killed) come from the community's annotations only, so `raid-info` on a saved character is still wanted.
+
+Answered by the `mail-watch` run:
+
+- `MAIL_SHOW` comes first with an empty inbox (0, 0) and `MAIL_INBOX_UPDATE` follows about 0.1 s later with the mails;
+  the interaction manager shows with type 17 at the same moment as `MAIL_SHOW`.
+- Closing the mailbox fired the interaction manager's hide and no `MAIL_CLOSED` in that run. KutzInventory listens to both.
+- The client listed 82 mails (`GetInboxNumItems` answered 82, 82), so it lists more than 50. KutzInventory still reads
+  the first 50 and keeps the total.
+- Item links name the quality instead of a colour: `|cnIQ1:|Hitem:5176::::::::23:1489:::::::::|h[Fire Totem]|h|r`. The
+  short link the addon keeps only matched `|cffRRGGBB`, so on this client no mail item and no drop, vendor or roll item
+  kept its link (one saved file from this client held 2,547 item lists of drop events and not one link). Fixed in 1.24.0: both
+  forms are read and the short link stays in the colour form.
+
+Still open, and only the game can answer: whether the other transmutes show the same time left while one is on cooldown,
+whether the Alchemy window answers for Mooncloth, a spell or item cooldown after a relog and after a PC restart
+(`cd-hearth` covers this at any level), whether a dungeon boss kill lists a lockout (`boss-kill` in any dungeon), and the
+`addon-1240` and `/kinv forget` round trips.
