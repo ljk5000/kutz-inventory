@@ -7,7 +7,7 @@ const { ackContext, parseAck, mergeMarks, trimExport, readAckState, writeAckStat
 const { createAuctionSender } = require("../tools/auction_sender");
 const { createQuestCacheSender, questCacheContext } = require("../tools/quest_cache_sender");
 const { createGoldLedgerSender, goldLedgerContext, findGoldLedgerFiles } = require("../tools/gold_ledger_sender");
-const { createGoldPlanWriter, PLAN_INTERVAL_MS } = require("../tools/gold_plan_writer");
+const { createGoldPlanWriter, createAlertMemory, alertNotice, PLAN_INTERVAL_MS } = require("../tools/gold_plan_writer");
 const { createExportQueue } = require("../tools/export_queue");
 const { acquireOutputLock } = require("../tools/output_lock");
 const transport = require("./transport");
@@ -19,7 +19,7 @@ function savedFiles(game) {
 // Linking Battle.net on cr0m does not touch the game file, so after a link refusal the session tries again on its own.
 const RESUME_AFTER_MS = 5 * 60 * 1000;
 const { COMPANION_VERSION } = require("./version");
-async function createSession({ game, output, base, key, username = "", companionVersion = COMPANION_VERSION, report, upload = transport.upload, uploadAuctions = transport.uploadAuctions, uploadQuestCache = transport.uploadQuestCache, uploadGoldLedger = transport.uploadGoldLedger, fetchGoldPlan = transport.fetchGoldPlan, interval = 1000, resumeAfterMs = RESUME_AFTER_MS, auctionGapMs = 10500, sendInventory = true, sendAuctions = true, sendQuestCache = true, sendGoldLedger = true, writeGoldPlan = true, planIntervalMs = PLAN_INTERVAL_MS }) {
+async function createSession({ game, output, base, key, username = "", companionVersion = COMPANION_VERSION, report, upload = transport.upload, uploadAuctions = transport.uploadAuctions, uploadQuestCache = transport.uploadQuestCache, uploadGoldLedger = transport.uploadGoldLedger, fetchGoldPlan = transport.fetchGoldPlan, interval = 1000, resumeAfterMs = RESUME_AFTER_MS, auctionGapMs = 10500, sendInventory = true, sendAuctions = true, sendQuestCache = true, sendGoldLedger = true, writeGoldPlan = true, planIntervalMs = PLAN_INTERVAL_MS, tradeAlerts = true, alertMemory = createAlertMemory() }) {
   // What this PC shares: its characters (/api/wow/import), auction house prices (/api/wow/auctions), or both.
   // A price-gathering "service" character turns off the first; a player who doesn't share prices, the second.
   if (!sendInventory && !sendAuctions) throw new Error("Choose at least one thing to upload: your characters or auction house prices.");
@@ -63,12 +63,24 @@ async function createSession({ game, output, base, key, username = "", companion
     context: goldLedgerContext({ origin: base, username }), minGapMs: auctionGapMs, sleep,
   });
   let goldLedgerTaken = sendGoldLedger, goldActive = null;
-  // The trade plan (GET /api/wow/gold-plan), written into <game>/Interface/AddOns/KutzGold_Core/Plan.lua, the one file
-  // the Companion writes under the game folder. Checked once after the first run and then every 15 minutes, started and
-  // never waited for; nothing is asked without KutzGold installed. Its own 6-hour wait after 404/405, stopped for the
-  // session by 401/403/426. Silent in the tray except one message per session when the file cannot be written.
+  // The trade plan (GET /api/wow/gold-plan), written into <game>/Interface/AddOns/KutzGold_Core/Plan.lua, and the price
+  // list and trade alerts of the same answer into KutzGold_Prices/Prices.lua: the two files the Companion writes under
+  // the game folder. Checked once after the first run and then every 15 minutes, started and never waited for; nothing
+  // is asked without KutzGold installed. Its own 6-hour wait after 404/405, stopped for the session by 401/403/426.
+  // Silent in the tray except one message per session and file when a file cannot be written.
+  // Trade alerts not announced in the last 12 hours (alertMemory: the worker's, so Pause and Start do not repeat them)
+  // go to the tray as one notification event { event: "alerts", title, text, count }, only while tradeAlerts is on
+  // (a boolean, or a function the worker changes without a restart). Off: nothing announced, nothing marked.
+  const alertsOn = typeof tradeAlerts === "function" ? tradeAlerts : () => tradeAlerts !== false;
+  const announce = alerts => {
+    if (!alerts.length || !alertsOn()) return;
+    const notice = alertNotice(alertMemory.fresh(alerts));
+    // A site that echoes the upload key into an alert never gets it onto the screen.
+    const clean = value => (key && key.length >= 8 ? value.split(key).join("[redacted]") : value);
+    if (notice) notify({ event: "alerts", title: clean(notice.title), text: clean(notice.text), count: notice.count });
+  };
   const goldPlan = createGoldPlanWriter(() => fetchGoldPlan(base, key, undefined, abort.signal), {
-    version: companionVersion, intervalMs: planIntervalMs, sleep, warn: message => notify({ state: "watching", message }),
+    version: companionVersion, intervalMs: planIntervalMs, sleep, warn: message => notify({ state: "watching", message }), onAlerts: announce,
   });
   const startPlan = () => { if (writeGoldPlan && !stopped) goldPlan.start(game); };
   let replay = true, deliveredFor = "";

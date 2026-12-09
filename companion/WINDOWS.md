@@ -2,9 +2,11 @@
 
 This is the uploader called KutzUploader on wow.cr0m.com. The portable package targets Windows 10/11 x64, includes its Node runtime, and uses Windows .NET Framework for the settings/tray UI. No separate Node/npm install or administrator access is needed. Addon and bundle versions are independent: `build.json` identifies the app build; `AddOns/KutzInventory/KutzInventory.toc` identifies the included addon.
 
-## Companion 0.14.0 · KutzInventory 1.24.0
+## Companion 0.15.0 · KutzInventory 1.24.0
 
-This release asks the site for your trade plan when KutzGold is installed (after Start and every 15 minutes) and writes it into KutzGold's own `Interface/AddOns/KutzGold_Core/Plan.lua`, which the game reads at login and on `/reload`. That is the only file the Companion writes in the game folder. The plan is checked field by field and the file is rebuilt from the checked values, never copied from the site; links and junctions are refused and the folder is never created. **Write the trade plan into the game (KutzGold)** in Settings switches it (default on). Without KutzGold nothing is asked.
+This release also writes the site's item prices into KutzGold's own `Interface/AddOns/KutzGold_Prices/Prices.lua` for the game's tooltips, when that addon is installed, and shows new trade alerts as one Windows notification from the tray icon (an alert is not announced again within 12 hours, also across Pause and Start). **Trade alerts (Windows notifications)** in Settings switches the notifications (default on, applied at once). `Plan.lua` and `Prices.lua` are the only two files the Companion writes in the game folder; both are rebuilt from checked values with the same rules.
+
+Companion 0.14.0 asks the site for your trade plan when KutzGold is installed (after Start and every 15 minutes) and writes it into KutzGold's own `Interface/AddOns/KutzGold_Core/Plan.lua`, which the game reads at login and on `/reload`. The plan is checked field by field and the file is rebuilt from the checked values, never copied from the site; links and junctions are refused and the folder is never created. **Write the trade plan into the game (KutzGold)** in Settings switches it (default on). Without KutzGold nothing is asked.
 
 Companion 0.13.0 also reads `SavedVariables/KutzGold.lua` (when KutzGold is installed) and uploads only its trading data to `POST /api/wow/gold-ledger`—never character GUIDs (`chars`), item links, `seen`, `pending`, `lastError` or the rest of `probe`. It runs after the inventory and auction uploads, stays quiet if KutzGold is not installed or the site does not offer the feature for your account (waiting 6 hours after HTTP 404/405), and bundles KutzInventory 1.24.0 (export 3.17.0).
 
@@ -20,7 +22,7 @@ Companion 0.12.7 trims already-acknowledged `observations` before upload using t
 2. With the game closed, copy `AddOns/KutzInventory` into your WoW Forever client's `Interface/AddOns` folder. Check `Interface/AddOns/KutzInventory/KutzInventory.toc`, then enable **cr0m Inventory** in game. It needs no other addon.
 3. Run **KutzUICompanion.exe**, keeping **KutzInventoryUploader.exe** beside it. Select the client folder containing `WTF` and `Interface`.
 4. Leave the site as `https://wow.cr0m.com`, the optional receiving website, or select your own compatible HTTPS origin. **Get key** opens `/private/settings#wow-upload-key` in your browser. Generate an upload key there and paste it into Companion. The receiving site controls permissions and expiry.
-5. Choose **Upload my characters** and/or **Upload auction house prices** (both default on), whether to **Upload quest facts from the game's cache** (default on), and whether to **Write the trade plan into the game (KutzGold)** (default on). **Connect / save** verifies the key and displays the server-returned username. Remember securely defaults on; without it the key lasts only for the app session.
+5. Choose **Upload my characters** and/or **Upload auction house prices** (both default on), whether to **Upload quest facts from the game's cache** (default on), whether to **Write the trade plan into the game (KutzGold)** (default on), and whether to show **Trade alerts (Windows notifications)** (default on). **Connect / save** verifies the key and displays the server-returned username. Remember securely defaults on; without it the key lasts only for the app session.
 6. Click **Start**. It sends existing saved data immediately; `/reload` or logout in game produces later saves/uploads. The app reads **all accounts under that client's `WTF/Account`**, with no account/character picker.
 
 ## What runs, reads and sends
@@ -39,7 +41,9 @@ From 0.13.0, when KutzGold is installed, the worker also reads each account's `S
 
 From 0.14.0, when `Interface/AddOns/KutzGold_Core/KutzGold_Core.toc` exists, the worker asks `GET /api/wow/gold-plan` after the first run and every 15 minutes and writes the plan into `Interface/AddOns/KutzGold_Core/Plan.lua` (through `Plan.lua.tmp` and a rename; an unchanged plan is not rewritten). Only checked values are written: whole numbers within bounds, names and reasons cut to 200 characters without control characters, at most 50 rows each to buy and to post. If the folder or file is a link or junction, or resolves outside the game folder, nothing is written. HTTP 404/405 waits 6 hours; 401/403/426 stops it until the next Start; neither shows a message.
 
-The app does the tray/settings, credential storage, conversion, upload/retry and optional startup described here. Under the game folder it writes only KutzGold's `Plan.lua`. It has no self-updater, telemetry endpoint, gameplay automation, game-memory reader, unrelated-folder search, installed service or remote-code download. It runs with your normal Windows user's filesystem/network rights, not in a sandbox.
+From 0.15.0, when `Interface/AddOns/KutzGold_Prices/KutzGold_Prices.toc` exists, the item prices of the same answer go into `Interface/AddOns/KutzGold_Prices/Prices.lua` with the same rules (at most 1500 rows; through `Prices.lua.tmp`; not rewritten while unchanged, except once its time is more than 6 hours old). Trade alerts not announced in the last 12 hours show one notification; the list of announced alerts lives only in the app's memory.
+
+The app does the tray/settings, credential storage, conversion, upload/retry and optional startup described here. Under the game folder it writes only KutzGold's `Plan.lua` and `Prices.lua`. It has no self-updater, telemetry endpoint, gameplay automation, game-memory reader, unrelated-folder search, installed service or remote-code download. It runs with your normal Windows user's filesystem/network rights, not in a sandbox.
 
 ## Retries, tray and startup
 
@@ -57,7 +61,7 @@ Windows sign-in startup is **off by default** and requires a remembered key. Whe
 
 `%LOCALAPPDATA%/KutzUI/Companion` contains:
 
-- `settings.json`: client path, site and remember/pause/upload preferences, never the key.
+- `settings.json`: client path, site and remember/pause/upload/trade alert preferences, never the key.
 - `inventory.json` and `auction-scans.json`: latest unencrypted private exports.
 - `inventory.json.pending.json`: unsent inventory, removed after success.
 - `inventory.json.ack.json`: server observation-acknowledgement marks, never the key.

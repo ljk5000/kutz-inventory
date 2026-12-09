@@ -1,5 +1,15 @@
 # Release notes
 
+## Companion 0.15.0
+
+- **Writes item prices into KutzGold.** The `GET /api/wow/gold-plan` answer can now carry `prices` and `alerts` ([contract](schema/README.md#item-prices-and-trade-alerts)). With the KutzGold prices addon installed (`<game>/Interface/AddOns/KutzGold_Prices/KutzGold_Prices.toc` is a file), the Companion writes them into `Interface/AddOns/KutzGold_Prices/Prices.lua` for the game's tooltips. `Plan.lua` and `Prices.lua` are the only two files the Companion writes under the game folder; nothing else there is written, created or deleted.
+- Same safety as `Plan.lua`: every field is checked (at most 1500 price rows and 10 alerts, whole numbers within bounds, words `^[a-z0-9_-]{1,20}$`, alert titles up to 60 and texts up to 200 UTF-8 bytes with control characters as spaces) and the Lua is built from the checked values only; the folder is never created, links and junctions are refused, `Prices.lua.tmp` is written and renamed, and a failed write keeps the old file. Invalid prices write nothing; an answer without prices writes `KutzGoldPrices = nil` only over a price list. The two files are handled separately: one failing never stops the other.
+- An unchanged price list is not rewritten: the content is compared without its `at` time, but the file is replaced anyway when its `at` is more than 6 hours older than the new one, so the game can tell the prices are current.
+- **Trade alerts as a Windows notification.** After each check, alerts the site sends that were not announced in the last 12 hours are shown as one notification from the tray icon (one alert: its title and text; several: "KutzGold: N trade alerts" and their titles). The Companion remembers announced alerts in memory only, for the life of the app, so **Pause** and **Start** do not repeat them; no state file. Clicking the notification does nothing.
+- Settings: **Trade alerts (Windows notifications)**, default on, saved as `tradeAlerts` and applied at once, also while running. Off: nothing is announced, but the alerts are still written into `Prices.lua`. The trade-plan switch still turns the whole check off.
+- Worker protocol: a new `{ "event": "alerts", "title", "text", "count" }` message on stdout and a new `{ "action": "options", "tradeAlerts": true|false }` command (no answer). The key never reaches the files, an event, a log or a notification.
+- Bundles KutzInventory 1.24.0 and sends inventory export 3.17.0, as 0.14.0.
+
 ## Companion 0.14.0
 
 - **Writes the trade plan into KutzGold.** With the KutzGold addon installed (`<game>/Interface/AddOns/KutzGold_Core/KutzGold_Core.toc` is a file), the Companion asks `GET /api/wow/gold-plan` once after the first run of each Start/resume and then every 15 minutes while watching, and writes the plan into `Interface/AddOns/KutzGold_Core/Plan.lua`, which KutzGold reads at login and on `/reload` (`tools/gold_plan_writer.js`). This is the one file the Companion writes under the game folder; nothing else there is written, created or deleted.

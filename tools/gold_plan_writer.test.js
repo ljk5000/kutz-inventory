@@ -514,3 +514,478 @@ test("a folder that cannot be written gives one quiet message per session", asyn
   assert.ok(!s.warns[0].includes(s.g.root), "a path in the message");
   assert.equal(fs.readFileSync(s.g.file, "utf8"), "KutzGoldPlan = nil\n");
 });
+
+// =====================================================================================================================
+// 0.15.0: the price list (KutzGold_Prices/Prices.lua) and the trade alerts of the same answer
+// =====================================================================================================================
+const {
+  validatePrices, validateAlerts, validateExtras, pricesBody, pricesLua, pricesTarget, writePrices,
+  createAlertMemory, alertNotice, MAX_PRICE_ROWS, MAX_ALERTS, STALE_AT_S, ALERT_REPEAT_MS,
+} = require("./gold_plan_writer");
+
+const PRICES = () => ({
+  v: 1, at: 1765300000, pricesAt: 1765299000, region: "us", ruleset: "pve", house: "alliance",
+  rows: [[2589, 120, 96, 1400, 0], [2592, 310, 250, -1, 30000]],
+});
+const ALERTS = () => [{ k: "target:2589", id: 2589, title: "Linen Cloth under target", text: "Listed at 96c, your target is 100c." }];
+const checkedPrices = (raw) => { const r = validatePrices(raw); assert.equal(r.ok, true, r.reason); return r.prices; };
+const PHEADER = /^-- KutzGold prices, written by KutzUploader \d+\.\d+\.\d+\. Replaced every few minutes: do not edit\.$/;
+const PNAMES = new Set(["KutzGoldPrices", "nil", "v", "at", "pricesAt", "region", "ruleset", "house", "p", "alerts", "k", "id", "title", "text"]);
+const PTOKEN = /( +|\n)|([A-Za-z_][A-Za-z0-9_]*)|(=|\{|\}|,)|(\[(?:[1-9][0-9]*)\])|(0|[1-9][0-9]*)|("(?:[^"\\\u0000-\u001f\u007f\u2028\u2029\ud800-\udfff]|\\[\\"])*")/uy;
+function assertPricesGrammar(buf) {
+  assert.ok(Buffer.isBuffer(buf));
+  assert.notEqual(buf[0], 0xef, "byte order mark");
+  const textIn = buf.toString("utf8");
+  assert.ok(Buffer.from(textIn, "utf8").equals(buf), "not valid UTF-8");
+  assert.ok(!textIn.includes("\r"), "carriage return");
+  const nl = textIn.indexOf("\n");
+  assert.match(textIn.slice(0, nl), PHEADER);
+  const rest = textIn.slice(nl + 1);
+  assert.ok(rest.endsWith("\n"));
+  PTOKEN.lastIndex = 0;
+  while (PTOKEN.lastIndex < rest.length) {
+    const at = PTOKEN.lastIndex;
+    const m = PTOKEN.exec(rest);
+    assert.ok(m, "unexpected text at " + at + ": " + JSON.stringify(rest.slice(at, at + 30)));
+    if (m[2]) assert.ok(PNAMES.has(m[2]), "unexpected name " + m[2]);
+    if (m[4]) assert.ok(Number.isSafeInteger(Number(m[4].slice(1, -1))));
+    if (m[5]) assert.ok(Number.isSafeInteger(Number(m[5])));
+  }
+  assert.ok(!/\[\[|\]\]/.test(rest.replace(/"(?:[^"\\]|\\.)*"/g, "")), "long bracket outside a string");
+  // A price is four integers in a string, nothing else.
+  for (const m of rest.matchAll(/^ {4}\[[0-9]+\] = "([^"]*)",$/gm)) assert.match(m[1], /^(0|[1-9][0-9]*) (0|[1-9][0-9]*) (-1|0|[1-9][0-9]*) (0|[1-9][0-9]*)$/);
+}
+// Tables read back with every key as a string (p is keyed by item id).
+function luaRaw(L, idx) {
+  const t = lua.lua_type(L, idx);
+  if (t === lua.LUA_TNIL) return null;
+  if (t === lua.LUA_TNUMBER) return lua.lua_tonumber(L, idx);
+  if (t === lua.LUA_TSTRING) return lua.lua_tojsstring(L, idx);
+  assert.equal(t, lua.LUA_TTABLE, "unexpected Lua type " + t);
+  const out = {};
+  idx = lua.lua_absindex(L, idx);
+  lua.lua_pushnil(L);
+  while (lua.lua_next(L, idx) !== 0) {
+    const k = lua.lua_type(L, -2) === lua.LUA_TNUMBER ? String(lua.lua_tonumber(L, -2)) : lua.lua_tojsstring(L, -2);
+    out[k] = luaRaw(L, -1);
+    lua.lua_pop(L, 1);
+  }
+  return out;
+}
+function runPricesLua(buf) {
+  const L = lauxlib.luaL_newstate();
+  assert.equal(lauxlib.luaL_loadbufferx(L, buf, buf.length, to_luastring("=Prices.lua"), to_luastring("t")), lua.LUA_OK, () => lua.lua_tojsstring(L, -1));
+  assert.equal(lua.lua_pcall(L, 0, 0, 0), lua.LUA_OK, () => lua.lua_tojsstring(L, -1));
+  lua.lua_pushglobaltable(L);
+  const globals = luaRaw(L, -1);
+  const names = Object.keys(globals).filter((k) => globals[k] !== null);
+  assert.deepEqual(names, globals.KutzGoldPrices ? ["KutzGoldPrices"] : []);
+  return globals.KutzGoldPrices || null;
+}
+const rawMap = (v) => (v instanceof Map ? Object.fromEntries([...v].map(([k, x]) => [String(k), rawMap(x)])) : v);
+// What the file must say for checked prices and alerts, keys as strings.
+function expected(prices, alerts) {
+  if (prices === null) return null;
+  const out = { v: 1, at: prices.at, region: prices.region, ruleset: prices.ruleset, house: prices.house,
+    p: Object.fromEntries(prices.rows.map((r) => [String(r[0]), r.slice(1).join(" ")])),
+    alerts: Object.fromEntries(alerts.map((a, i) => [String(i + 1), { ...a }])) };
+  if (prices.pricesAt !== undefined) out.pricesAt = prices.pricesAt;
+  return out;
+}
+function assertPricesRoundTrip(prices, alerts) {
+  const buf = Buffer.from(pricesLua(prices, alerts, { version: VERSION }), "utf8");
+  assertPricesGrammar(buf);
+  luaparse.parse(buf.toString("utf8"), { luaVersion: "5.1" });
+  assert.deepEqual(runPricesLua(buf), expected(prices, alerts), "the Lua VM read different prices");
+  if (prices !== null) assert.deepEqual(rawMap(parseSavedVariables(buf.toString("utf8")).KutzGoldPrices), expected(prices, alerts), "the converter read different prices");
+  if (prices !== null) assert.deepEqual(validatePrices({ ...prices }).prices, prices, "checking twice changed the prices");
+  assert.deepEqual(validateAlerts(alerts), alerts, "checking twice changed the alerts");
+}
+
+test("prices: the documented example is written exactly, the empty form and empty lists too", () => {
+  const prices = checkedPrices({ ...PRICES(), extra: "dropped" });
+  assert.deepEqual(prices, PRICES());
+  const alerts = validateAlerts([{ ...ALERTS()[0], extra: { a: 1 } }]);
+  assert.deepEqual(alerts, ALERTS());
+  assert.equal(pricesLua(prices, alerts, { version: "0.15.0" }),
+    "-- KutzGold prices, written by KutzUploader 0.15.0. Replaced every few minutes: do not edit.\n"
+    + "KutzGoldPrices = {\n"
+    + '  v = 1, at = 1765300000, pricesAt = 1765299000, region = "us", ruleset = "pve", house = "alliance",\n'
+    + "  p = {\n"
+    + '    [2589] = "120 96 1400 0",\n'
+    + '    [2592] = "310 250 -1 30000",\n'
+    + "  },\n"
+    + "  alerts = {\n"
+    + '    { k = "target:2589", id = 2589, title = "Linen Cloth under target", text = "Listed at 96c, your target is 100c." },\n'
+    + "  },\n"
+    + "}\n");
+  assertPricesRoundTrip(prices, alerts);
+  // No alerts, no pricesAt, no rows: alerts and p are always there, pricesAt is left out.
+  const { pricesAt, ...bare } = PRICES();
+  const none = checkedPrices({ ...bare, rows: [] });
+  assert.equal(pricesBody(none, []),
+    'KutzGoldPrices = {\n  v = 1, at = 1765300000, region = "us", ruleset = "pve", house = "alliance",\n  p = { },\n  alerts = { },\n}\n');
+  assertPricesRoundTrip(none, []);
+  assert.equal(pricesBody(null), "KutzGoldPrices = nil\n");
+  assert.equal(runPricesLua(Buffer.from(pricesLua(null, [], { version: VERSION }))), null);
+  assert.match(pricesLua(null, [], { version: "not a version" }).split("\n")[0], /KutzUploader 0\.0\.0\./);
+});
+
+test("prices validation table: the top level is refused whole, a bad row is dropped, repeats and rows beyond 1500 go", () => {
+  const top = [
+    [{ ...PRICES(), v: 2 }, "version"], [{ ...PRICES(), v: "1" }, "version"], [{ ...PRICES(), at: 0 }, "time"], [{ ...PRICES(), at: 4e9 + 1 }, "time"],
+    [{ ...PRICES(), at: 1.5 }, "time"], [{ ...PRICES(), at: "1765300000" }, "time"], [{ ...PRICES(), at: Infinity }, "time"],
+    [{ ...PRICES(), region: "US" }, "region"], [{ ...PRICES(), ruleset: "" }, "ruleset"], [{ ...PRICES(), house: "x".repeat(21) }, "house"],
+    [{ ...PRICES(), house: 'a"' }, "house"], [{ ...PRICES(), region: undefined }, "region"],
+    [{ ...PRICES(), rows: {} }, "rows"], [{ ...PRICES(), rows: "x" }, "rows"], [{ ...PRICES(), rows: undefined }, "rows"], [{ ...PRICES(), rows: null }, "rows"],
+  ];
+  for (const [raw, w] of top) {
+    const r = validatePrices(raw);
+    assert.equal(r.ok, false, JSON.stringify(raw));
+    assert.match(r.reason, new RegExp(w));
+  }
+  for (const raw of [null, [], "prices", 1, [PRICES()]]) assert.equal(validatePrices(raw).ok, false);
+  const { rows, ...head } = PRICES();
+  assert.equal(validatePrices(head).ok, false, "rows are required");
+  assert.equal(validatePrices({ ...PRICES(), at: 4e9, pricesAt: 1 }).ok, true);
+  for (const bad of [0, -1, 1.5, "1", 4e9 + 1, null]) assert.equal("pricesAt" in checkedPrices({ ...PRICES(), pricesAt: bad }), false);
+  // Rows: exactly five safe integers within bounds, else dropped.
+  const ok = [7, 1, 0, -1, 0];
+  const keep = (row) => checkedPrices({ ...PRICES(), rows: [row] }).rows;
+  assert.deepEqual(keep(ok), [ok]);
+  assert.deepEqual(keep([2 ** 31 - 1, 1e11, 1e11, 10000000, 1e11]), [[2 ** 31 - 1, 1e11, 1e11, 10000000, 1e11]]);
+  for (const [i, values] of [[0, [0, -1, 2 ** 31, 1.5, "7", null]], [1, [0, -1, 1e11 + 1, 2.5, "1"]], [2, [-1, 1e11 + 1, 0.5, "0"]],
+    [3, [-2, 10000001, 1.5, "-1", null]], [4, [-1, 1e11 + 1, NaN, "0"]]]) {
+    for (const v of values) { const row = [...ok]; row[i] = v; assert.deepEqual(keep(row), [], `row[${i}] = ${JSON.stringify(v)}`); }
+  }
+  for (const row of [[7, 1, 0, -1], [7, 1, 0, -1, 0, 5], {}, { id: 7 }, "7 1 0 -1 0", null, 7]) assert.deepEqual(keep(row), [], JSON.stringify(row));
+  assert.equal(Object.is(keep([7, 1, -0, -1, -0])[0][2], 0), true, "-0 is written as 0");
+  // Repeated ids: the first kept; out of order: written ascending.
+  assert.deepEqual(checkedPrices({ ...PRICES(), rows: [[9, 5, 0, 0, 0], [3, 1, 0, 0, 0], [9, 6, 0, 0, 0], [3, 2, 0, 0, 0]] }).rows,
+    [[3, 1, 0, 0, 0], [9, 5, 0, 0, 0]]);
+  // At most 1500 rows: the first 1500 valid ones (bad and repeated rows do not count).
+  const many = [[1, 1, 0, 0, 0], "bad"].concat(Array.from({ length: 2000 }, (_, i) => [i + 1, 1, 0, 0, 0]));
+  const kept = checkedPrices({ ...PRICES(), rows: many }).rows;
+  assert.equal(MAX_PRICE_ROWS, 1500);
+  assert.equal(kept.length, 1500);
+  assert.deepEqual(kept.map((r) => r[0]), Array.from({ length: 1500 }, (_, i) => i + 1));
+  assertPricesRoundTrip(checkedPrices({ ...PRICES(), rows: many }), []);
+});
+
+test("alerts validation table: key, id, title and text checked, repeats and alerts beyond 10 dropped", () => {
+  const a = ALERTS()[0];
+  const one = (over) => validateAlerts([{ ...a, ...over }]);
+  assert.deepEqual(one({}), [a]);
+  for (const k of ["buy:2589", "sell:2589", "target:0000002589"]) assert.equal(one({ k }).length, 1, k);
+  for (const over of [{ k: "Target:2589" }, { k: "target:" }, { k: "target:12345678901" }, { k: "watch:2589" }, { k: "target:2589 " },
+    { k: "target:2590" }, { k: 2589 }, { k: undefined }, { id: 0 }, { id: "2589" }, { id: 2 ** 31 }, { id: 1.5 }, { id: undefined },
+    { title: "" }, { title: " \n\t " }, { title: 5 }, { title: null }, { title: undefined }, { text: "" }, { text: [] }, { text: "\u0000" }]) {
+    assert.deepEqual(one(over), [], JSON.stringify(over));
+  }
+  for (const raw of [null, "alerts", {}, 1, { 0: a }]) assert.deepEqual(validateAlerts(raw), [], JSON.stringify(raw));
+  assert.deepEqual(validateAlerts([null, [], "x", a]), [a]);
+  // One line: control characters and separators become spaces, ends trimmed, lone surrogates U+FFFD.
+  assert.equal(one({ title: "\n Copper\u0000Bar\u2028 " })[0].title, "Copper Bar");
+  assert.equal(one({ text: "x\ud800y" })[0].text, "x�y");
+  // Bounds in UTF-8 bytes, cut at a whole character: title 60, text 200.
+  assert.equal(one({ title: "x".repeat(60) })[0].title, "x".repeat(60));
+  assert.equal(one({ title: "x".repeat(61) })[0].title, "x".repeat(60));
+  assert.equal(one({ title: "é".repeat(40) })[0].title, "é".repeat(30));
+  assert.equal(one({ title: "x".repeat(58) + "😀" })[0].title, "x".repeat(58), "half a character kept");
+  assert.equal(one({ text: "中".repeat(100) })[0].text, "中".repeat(66));
+  const started = Date.now();
+  assert.equal(Buffer.byteLength(one({ text: "y".repeat(10 * 1024 * 1024) })[0].text), 200);
+  assert.ok(Date.now() - started < 1000, "cutting a 10 MB string took too long");
+  // Repeated keys: the first kept; at most 10.
+  const list = Array.from({ length: 30 }, (_, i) => ({ ...a, k: "buy:" + (i % 15 + 1), id: i % 15 + 1, title: "T" + i }));
+  const kept = validateAlerts(list);
+  assert.equal(MAX_ALERTS, 10);
+  assert.deepEqual(kept.map((x) => x.title), Array.from({ length: 10 }, (_, i) => "T" + i));
+  assert.deepEqual(validateAlerts([a, { ...a, title: "Second" }]), [a]);
+  // The answer: alerts beside the plan; prices absent, null, valid or invalid.
+  assert.deepEqual(validateExtras({ ok: true, plan: null }), { ok: true, prices: null, alerts: [] });
+  assert.deepEqual(validateExtras({ ok: true, plan: null, prices: null, alerts: ALERTS() }), { ok: true, prices: null, alerts: ALERTS() });
+  assert.deepEqual(validateExtras({ ok: true, plan: { v: 9 }, prices: PRICES(), alerts: ALERTS() }), { ok: true, prices: PRICES(), alerts: ALERTS() });
+  const bad = validateExtras({ ok: true, plan: null, prices: { ...PRICES(), v: 2 }, alerts: ALERTS() });
+  assert.equal(bad.ok, true); assert.match(bad.invalid, /version/); assert.equal("prices" in bad, false); assert.deepEqual(bad.alerts, ALERTS());
+  for (const answer of [null, { ok: true, prices: PRICES() }, { ok: false, plan: null, prices: PRICES() }, []]) assert.equal(validateExtras(answer).ok, false);
+  // The plan's own check is unchanged by the new fields.
+  assert.deepEqual(validateAnswer({ ok: true, plan: GOOD(), prices: PRICES(), alerts: ALERTS() }), { ok: true, plan: GOOD() });
+});
+
+test("hostile alert text and fuzzed prices never reach Prices.lua as anything but checked values", () => {
+  const strings = [
+    '"]] os.exit() --', "]] os.exit() --[[", "Ends in a backslash\\", "\\", '\\"', '"', "\\\\\"", "line\nbreak\r\nand\rmore",
+    "nul\u0000byte", "\u0001\u001f\u007f", "sep\u2028par\u2029", "lone \ud800 high", "lone \udc00 low", "pair 😀 kept", "ends high \ud83d",
+    "é ü ß 中文", "--[==[ x ]==]", "'single'", "%s %d", "\u0085 nel", "\\n not a newline", "${x}`", "KutzGoldPrices = nil", "\ufeffbom",
+  ];
+  for (const s of strings) {
+    const alerts = validateAlerts([{ k: "sell:7", id: 7, title: s + "!", text: "(" + s }, { k: "buy:7", id: 7, title: "x" + s, text: s + "y" }]);
+    assert.equal(alerts.length, 2, JSON.stringify(s));
+    for (const x of alerts) for (const v of [x.title, x.text]) {
+      assert.ok(!/[\u0000-\u001f\u007f\u2028\u2029]/.test(v));
+      assert.ok(!/[\ud800-\udfff]/u.test(v), "lone surrogate kept");
+    }
+    assertPricesRoundTrip(checkedPrices(PRICES()), alerts);
+  }
+  const r = rng(20261209);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const PIECES = ['"', "\\", "]]", "[[", "\n", "\r", "\u0000", "--", "\u2028", "\ud800", "\udfff", "😀", "é", "\u007f", "\t", "'", "=", "{", "}", " ", "a", "9", " ", "\ufeff"];
+  const str = () => Array.from({ length: Math.floor(r() * 90) }, () => pick(PIECES)).join("");
+  const NUMS = [0, 1, -1, -2, 2, 1400, 10000000, 10000001, 2 ** 31 - 1, 2 ** 31, 1e11, 1e11 + 1, 4e9, 2 ** 53, -0, 1.5, NaN, Infinity, "12", null, true, [], {}];
+  const num = () => (r() < 0.75 ? Math.floor(r() * 5000) + 1 : pick(NUMS));
+  let kept = 0;
+  for (let i = 0; i < 300; i++) {
+    const answer = JSON.parse(JSON.stringify({
+      ok: true, plan: null,
+      prices: { v: r() < 0.95 ? 1 : pick(NUMS), at: r() < 0.95 ? 1765300000 : pick(NUMS), pricesAt: pick(NUMS),
+        region: r() < 0.95 ? pick(["us", "eu", "kr-1"]) : str(), ruleset: "pve", house: r() < 0.95 ? "horde" : str(),
+        rows: r() < 0.97 ? Array.from({ length: Math.floor(r() * 60) }, () => (r() < 0.05 ? pick(NUMS) : Array.from({ length: r() < 0.9 ? 5 : 4 }, num))) : str() },
+      alerts: Array.from({ length: Math.floor(r() * 14) }, () => ({ k: pick(["target", "buy", "sell", "x"]) + ":" + pick([1, 2, 3, "01", "", "a"]),
+        id: pick([1, 2, 3, 0, "1"]), title: str(), text: str() })),
+    }));
+    const extras = validateExtras(answer);
+    assert.equal(extras.ok, true);
+    assert.ok(extras.alerts.length <= 10 && new Set(extras.alerts.map((a) => a.k)).size === extras.alerts.length);
+    if (!extras.prices) continue;
+    kept++;
+    assertPricesRoundTrip(extras.prices, extras.alerts);
+  }
+  assert.ok(kept > 200, "the fuzz checked too few price lists: " + kept);
+});
+
+// The game folder with KutzGold_Prices (and KutzGold_Core) installed.
+function pricesGame(t, { toc = true, prices = "KutzGoldPrices = nil\n", core = true } = {}) {
+  const g = game(t, { toc: core });
+  const folder = path.join(g.game, "Interface", "AddOns", "KutzGold_Prices");
+  fs.mkdirSync(folder, { recursive: true });
+  if (toc) fs.writeFileSync(path.join(folder, "KutzGold_Prices.toc"), "## Interface: 11508\n## LoadOnDemand: 1\nPrices.lua\n");
+  if (prices !== null) fs.writeFileSync(path.join(folder, "Prices.lua"), prices);
+  return { ...g, pfolder: folder, pfile: path.join(folder, "Prices.lua"), ptemp: path.join(folder, "Prices.lua.tmp") };
+}
+
+test("Prices.lua: written only with KutzGold_Prices.toc, never a created folder, the empty form only over prices", (t) => {
+  const g = pricesGame(t);
+  const prices = checkedPrices(PRICES()), alerts = ALERTS();
+  assert.deepEqual(writePrices(g.game, prices, alerts, { version: VERSION }), { written: true });
+  const buf = fs.readFileSync(g.pfile);
+  assertPricesGrammar(buf);
+  assert.deepEqual(runPricesLua(buf), expected(prices, alerts));
+  assert.deepEqual(listAll(g.pfolder), ["KutzGold_Prices.toc", "Prices.lua"]);
+  assert.equal(fs.readFileSync(g.file, "utf8"), "KutzGoldPlan = nil\n", "Plan.lua was touched");
+  // No toc, a toc that is a folder, no folder at all: nothing written, nothing created.
+  const n = pricesGame(t, { toc: false });
+  assert.deepEqual(writePrices(n.game, prices, alerts, { version: VERSION }), { absent: true });
+  assert.equal(fs.readFileSync(n.pfile, "utf8"), "KutzGoldPrices = nil\n");
+  const d = pricesGame(t, { toc: false }); fs.mkdirSync(path.join(d.pfolder, "KutzGold_Prices.toc"));
+  assert.deepEqual(writePrices(d.game, prices, alerts, { version: VERSION }), { absent: true });
+  const e = game(t);
+  assert.deepEqual(writePrices(e.game, prices, alerts, { version: VERSION }), { absent: true });
+  assert.equal(fs.existsSync(path.join(e.game, "Interface", "AddOns", "KutzGold_Prices")), false);
+  assert.deepEqual(pricesTarget(""), { absent: true });
+  // Without a Prices.lua: written. The empty form: only over prices, never creating a file.
+  const m = pricesGame(t, { prices: null });
+  assert.deepEqual(writePrices(m.game, null, [], { version: VERSION }), { unchanged: true });
+  assert.equal(fs.existsSync(m.pfile), false);
+  assert.deepEqual(writePrices(m.game, prices, [], { version: VERSION }), { written: true });
+  assert.deepEqual(writePrices(n.game, null, [], { version: VERSION }), { absent: true });
+  const s = pricesGame(t, { prices: "-- shipped with KutzGold\nKutzGoldPrices = nil\n" });
+  assert.deepEqual(writePrices(s.game, null, [], { version: VERSION }), { unchanged: true }, "the shipped nil file was rewritten");
+  assert.deepEqual(writePrices(g.game, null, alerts, { version: VERSION }), { written: true });
+  const empty = fs.readFileSync(g.pfile);
+  assertPricesGrammar(empty);
+  assert.equal(empty.toString("utf8").split("\n")[1], "KutzGoldPrices = nil");
+  assert.equal(empty.toString("utf8").includes("target:"), false, "alerts written without prices");
+  assert.deepEqual(writePrices(g.game, null, [], { version: VERSION }), { unchanged: true });
+});
+
+test("Prices.lua: unchanged content is not rewritten; a new `at` alone only after 6 hours; anything else at once", (t) => {
+  const g = pricesGame(t);
+  const base = checkedPrices(PRICES()), alerts = ALERTS();
+  const write = (over, list = alerts) => writePrices(g.game, { ...base, ...over }, list, { version: VERSION });
+  const atInFile = () => runPricesLua(fs.readFileSync(g.pfile)).at;
+  assert.deepEqual(write({}), { written: true });
+  const first = fs.readFileSync(g.pfile, "utf8");
+  const mtime = fs.statSync(g.pfile).mtimeMs;
+  assert.deepEqual(write({}), { unchanged: true });
+  assert.deepEqual(writePrices(g.game, base, alerts, { version: "9.9.9" }), { unchanged: true }, "a new version in the header counts");
+  assert.equal(fs.statSync(g.pfile).mtimeMs, mtime);
+  fs.writeFileSync(g.pfile, first.replace(/\n/g, "\r\n"));
+  assert.deepEqual(write({}), { unchanged: true }, "CRLF line ends count");
+  // The site answers every 15 minutes with a new `at`: not a change until the file's `at` is over 6 hours old.
+  assert.equal(STALE_AT_S, 6 * 3600);
+  assert.deepEqual(write({ at: base.at + 900 }), { unchanged: true });
+  assert.deepEqual(write({ at: base.at + STALE_AT_S }), { unchanged: true });
+  assert.equal(atInFile(), base.at);
+  assert.deepEqual(write({ at: base.at + STALE_AT_S + 1 }), { written: true });
+  assert.equal(atInFile(), base.at + STALE_AT_S + 1);
+  // Anything else: written at once with the new `at`.
+  const now = base.at + STALE_AT_S + 1;
+  for (const over of [{ at: now + 60, pricesAt: base.pricesAt + 1 }, { at: now + 120, house: "horde" },
+    { at: now + 180, rows: [[2589, 121, 96, 1400, 0], base.rows[1]] }, { at: now + 240, rows: [base.rows[0]] }]) {
+    assert.deepEqual(write({ ...base, ...over }), { written: true }, JSON.stringify(over));
+    assert.equal(atInFile(), over.at);
+  }
+  const last = { at: now + 240, rows: [base.rows[0]] };
+  assert.deepEqual(write({ ...last, at: now + 300 }, []), { written: true }, "an alert that went away");
+  assert.deepEqual(write({ ...last, at: now + 360 }, [{ ...alerts[0], text: "Changed." }]), { written: true }, "a changed alert");
+  assert.deepEqual(write({ ...last, at: now + 420 }, [{ ...alerts[0], text: "Changed." }]), { unchanged: true });
+  // A file this writer did not write (no `at` it can read) is replaced.
+  fs.writeFileSync(g.pfile, "KutzGoldPrices = { v = 1 }\n");
+  assert.deepEqual(write({}), { written: true });
+  assertPricesGrammar(fs.readFileSync(g.pfile));
+});
+
+test("Prices.lua links: a linked KutzGold_Prices folder, AddOns folder or Prices.lua is refused; a linked temp file is only removed", (t) => {
+  const prices = checkedPrices(PRICES());
+  const g = pricesGame(t, { toc: false, prices: null });
+  const outside = path.join(g.root, "outside-prices");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "KutzGold_Prices.toc"), "## toc\n");
+  fs.writeFileSync(path.join(outside, "Prices.lua"), "untouched");
+  fs.rmdirSync(g.pfolder);
+  if (tryLink(outside, g.pfolder, "junction")) {
+    const r = writePrices(g.game, prices, ALERTS(), { version: VERSION });
+    assert.ok(r.refused, JSON.stringify(r));
+    assert.match(r.refused, /KutzGold_Prices folder is a link/);
+    assert.equal(fs.readFileSync(path.join(outside, "Prices.lua"), "utf8"), "untouched");
+    assert.deepEqual(fs.readdirSync(outside).sort(), ["KutzGold_Prices.toc", "Prices.lua"]);
+  } else t.diagnostic("folder link not allowed here: skipped");
+  const a = pricesGame(t, { toc: false, prices: null });
+  const addons = path.join(a.root, "addons-elsewhere", "KutzGold_Prices");
+  fs.mkdirSync(addons, { recursive: true });
+  fs.writeFileSync(path.join(addons, "KutzGold_Prices.toc"), "## toc\n");
+  fs.rmSync(path.join(a.game, "Interface", "AddOns"), { recursive: true });
+  if (tryLink(path.dirname(addons), path.join(a.game, "Interface", "AddOns"), "junction")) {
+    const r = writePrices(a.game, prices, [], { version: VERSION });
+    assert.ok(r.refused, JSON.stringify(r));
+    assert.deepEqual(fs.readdirSync(addons), ["KutzGold_Prices.toc"]);
+  } else t.diagnostic("folder link not allowed here: skipped");
+  const p = pricesGame(t, { prices: null });
+  const target = path.join(p.root, "victim.txt");
+  fs.writeFileSync(target, "untouched");
+  if (tryLink(target, p.pfile, "file")) {
+    const r = writePrices(p.game, prices, [], { version: VERSION });
+    assert.ok(r.refused, JSON.stringify(r));
+    assert.equal(fs.readFileSync(target, "utf8"), "untouched");
+    fs.unlinkSync(p.pfile);
+    assert.ok(tryLink(target, p.ptemp, "file"));
+    assert.deepEqual(writePrices(p.game, prices, [], { version: VERSION }), { written: true });
+    assert.equal(fs.readFileSync(target, "utf8"), "untouched");
+    assert.equal(fs.existsSync(p.ptemp), false);
+  } else t.diagnostic("file links need a privilege here: skipped");
+  const f = pricesGame(t, { prices: null }); fs.mkdirSync(f.pfile);
+  assert.match(writePrices(f.game, prices, [], { version: VERSION }).refused, /Prices\.lua is not a plain file/);
+  // A leftover temp file is removed; one that cannot be: the old file stays and no temp file is left.
+  const l = pricesGame(t);
+  fs.writeFileSync(l.ptemp, "half a price list");
+  assert.deepEqual(writePrices(l.game, prices, [], { version: VERSION }), { written: true });
+  assert.equal(fs.existsSync(l.ptemp), false);
+  const before = fs.readFileSync(l.pfile, "utf8");
+  fs.mkdirSync(l.ptemp); fs.writeFileSync(path.join(l.ptemp, "x"), "");
+  const r = writePrices(l.game, { ...prices, house: "horde" }, [], { version: VERSION });
+  assert.match(r.failed, /Prices\.lua could not be written/);
+  assert.equal(fs.readFileSync(l.pfile, "utf8"), before);
+});
+
+test("one answer, two files: each written on its own, a failure or bad part of one never stops the other", async (t) => {
+  const answer = (over = {}) => ({ ok: true, plan: GOOD(), prices: PRICES(), alerts: ALERTS(), ...over });
+  // Both written; the alerts go to onAlerts.
+  const seen = [];
+  const s = writer(t, [answer()], { g: pricesGame(t), extra: { onAlerts: (a) => seen.push(a) } });
+  const r = await s.w.once(s.g.game);
+  assert.equal(r.written, true); assert.equal(r.prices.written, true);
+  assert.deepEqual(r.alerts, ALERTS()); assert.deepEqual(seen, [ALERTS()]);
+  assert.deepEqual(runPricesLua(fs.readFileSync(s.g.pfile)), expected(checkedPrices(PRICES()), ALERTS()));
+  assert.deepEqual(runLua(fs.readFileSync(s.g.file)), checked(GOOD()));
+  // Plan.lua cannot be written: Prices.lua still is, one quiet message.
+  const a = writer(t, [answer()], { g: pricesGame(t) });
+  fs.mkdirSync(a.g.temp); fs.writeFileSync(path.join(a.g.temp, "x"), "");
+  const ra = await a.w.once(a.g.game);
+  assert.ok(ra.failed); assert.equal(ra.prices.written, true);
+  assert.equal(a.warns.length, 1); assert.match(a.warns[0], /trade plan/);
+  // Prices.lua cannot be written: Plan.lua still is.
+  const b = writer(t, [answer()], { g: pricesGame(t) });
+  fs.mkdirSync(b.g.ptemp); fs.writeFileSync(path.join(b.g.ptemp, "x"), "");
+  const rb = await b.w.once(b.g.game);
+  assert.equal(rb.written, true); assert.ok(rb.prices.failed);
+  assert.deepEqual(b.warns, ["The item prices could not be written into KutzGold; the old prices were kept."]);
+  assert.ok(!b.warns[0].includes(b.g.root));
+  assert.ok((await b.w.once(b.g.game)).prices.failed); assert.equal(b.warns.length, 1, "warned twice");
+  // A bad plan: Prices.lua written. Bad prices: Plan.lua written, the old Prices.lua kept, alerts still passed on.
+  const c = writer(t, [answer({ plan: { ...GOOD(), v: 2 } })], { g: pricesGame(t) });
+  const rc = await c.w.once(c.g.game);
+  assert.ok(rc.invalid); assert.equal(rc.prices.written, true);
+  assert.equal(fs.readFileSync(c.g.file, "utf8"), "KutzGoldPlan = nil\n");
+  const dSeen = [];
+  const d = writer(t, [answer({ prices: { ...PRICES(), rows: "x" } })], { g: pricesGame(t, { prices: "-- old\nKutzGoldPrices = { v = 1 }\n" }), extra: { onAlerts: (x) => dSeen.push(x) } });
+  const rd = await d.w.once(d.g.game);
+  assert.equal(rd.written, true); assert.match(rd.prices.invalid, /rows/);
+  assert.equal(fs.readFileSync(d.g.pfile, "utf8"), "-- old\nKutzGoldPrices = { v = 1 }\n");
+  assert.deepEqual(dSeen, [ALERTS()]);
+  // No prices in the answer: the empty form over prices, nothing over the shipped empty file.
+  const e = writer(t, [answer(), { ok: true, plan: GOOD(), alerts: ALERTS() }, { ok: true, plan: GOOD() }], { g: pricesGame(t) });
+  assert.equal((await e.w.once(e.g.game)).prices.written, true);
+  assert.equal((await e.w.once(e.g.game)).prices.written, true);
+  assert.equal(bodyOf(fs.readFileSync(e.g.pfile, "utf8")), "KutzGoldPrices = nil");
+  assert.equal((await e.w.once(e.g.game)).prices.unchanged, true);
+  // Not { ok: true, plan }: nothing written, nothing announced.
+  const fSeen = [];
+  const f = writer(t, [{ ok: true, prices: PRICES(), alerts: ALERTS() }], { g: pricesGame(t), extra: { onAlerts: (x) => fSeen.push(x) } });
+  const rf = await f.w.once(f.g.game);
+  assert.ok(rf.invalid && rf.prices.invalid); assert.deepEqual(fSeen, []);
+  assert.equal(fs.readFileSync(f.g.pfile, "utf8"), "KutzGoldPrices = nil\n");
+  // A throwing onAlerts never fails the check.
+  const h = writer(t, [answer()], { g: pricesGame(t), extra: { onAlerts: () => { throw new Error("tray gone"); } } });
+  assert.equal((await h.w.once(h.g.game)).prices.written, true);
+  // Only KutzGold_Prices installed: asked, Prices.lua written; only KutzGold_Core: Prices.lua absent; neither: no request.
+  const o = writer(t, [answer()], { g: pricesGame(t, { core: false }) });
+  const ro = await o.w.once(o.g.game);
+  assert.equal(ro.absent, true); assert.equal(ro.prices.written, true); assert.equal(o.calls, 1);
+  const q = writer(t, [answer()]);
+  const rq = await q.w.once(q.g.game);
+  assert.equal(rq.written, true); assert.equal(rq.prices.absent, true);
+  const z = writer(t, [answer()], { g: pricesGame(t, { core: false, toc: false }) });
+  assert.equal((await z.w.once(z.g.game)).absent, true); assert.equal(z.calls, 0);
+  // A KutzGold_Core that is refused does not stop the prices.
+  const j = writer(t, [answer()], { g: pricesGame(t, { prices: null }) });
+  const outside = path.join(j.g.root, "core-outside"); fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, "KutzGold_Core.toc"), "");
+  fs.rmSync(j.g.folder, { recursive: true });
+  if (tryLink(outside, j.g.folder, "junction")) {
+    const rj = await j.w.once(j.g.game);
+    assert.ok(rj.failed); assert.equal(rj.prices.written, true); assert.equal(j.calls, 1);
+    assert.deepEqual(fs.readdirSync(outside), ["KutzGold_Core.toc"]);
+  } else t.diagnostic("folder link not allowed here: skipped");
+});
+
+test("alert memory: each key announced once in 12 hours; one notification for several alerts", () => {
+  let clock = 1000;
+  const memory = createAlertMemory({ now: () => clock });
+  const A = { k: "buy:1", id: 1, title: "A", text: "a" }, B = { k: "sell:2", id: 2, title: "B", text: "b" };
+  assert.equal(ALERT_REPEAT_MS, 12 * 3600 * 1000);
+  assert.deepEqual(memory.fresh([A]), [A]);
+  assert.deepEqual(memory.fresh([A]), []);
+  clock += ALERT_REPEAT_MS - 1;
+  assert.deepEqual(memory.fresh([A, B]), [B]);
+  clock += 1;
+  assert.deepEqual(memory.fresh([A, B]), [A], "A not announced again after 12 hours");
+  assert.deepEqual(memory.fresh([]), []);
+  clock += ALERT_REPEAT_MS * 2;
+  memory.fresh([]);
+  assert.equal(memory.size, 0, "old keys are forgotten");
+  // The notification.
+  assert.equal(alertNotice([]), null);
+  assert.deepEqual(alertNotice([A]), { title: "A", text: "a", count: 1 });
+  assert.deepEqual(alertNotice([A, B]), { title: "KutzGold: 2 trade alerts", text: "A · B", count: 2 });
+  const long = Array.from({ length: 10 }, (_, i) => ({ k: "buy:" + i, id: i + 1, title: `Item number ${i} under its target price`, text: "x" }));
+  const n = alertNotice(long);
+  assert.equal(n.title, "KutzGold: 10 trade alerts");
+  assert.ok([...n.text].length <= 200, n.text);
+  assert.ok(n.text.endsWith("…"));
+  const joined = long.map((a) => a.title).join(" · ");
+  const head = n.text.slice(0, -1);
+  assert.ok(joined.startsWith(head), "not a cut of the titles: " + n.text);
+  assert.equal(joined[head.length], " ", "not cut on a word boundary: " + n.text);
+  const solid = alertNotice([{ ...A, title: "x".repeat(60) }, { ...B, title: "y".repeat(60) }, { ...B, k: "buy:3", title: "z".repeat(60) }, { ...A, k: "buy:4", title: "w".repeat(60) }]);
+  assert.ok([...solid.text].length <= 200);
+});

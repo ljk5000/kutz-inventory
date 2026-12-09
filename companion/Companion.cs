@@ -28,6 +28,9 @@ internal static class CompanionProgram {
                         "{\"version\":1,\"game\":\"C:/Game\",\"base\":\"" + saved + "\",\"futureOption\":42}");
                     using (var moved = new CompanionForm(testDirectory)) { if (!moved.SiteMoveSelfTest(saved)) return 1; }
                 }
+                // The trade alerts switch: default on, saved at once without losing other settings, loaded on the next start;
+                // alert events are shown only while it is on, cleaned of control characters and cut to the Windows limits.
+                using (var alerts = new CompanionForm(testDirectory)) { if (!alerts.TradeAlertsSelfTest()) return 1; }
                 File.Delete(Path.Combine(testDirectory, "settings.json"));
                 using (var form = new CompanionForm(testDirectory)) {
                     if (form.Handle == IntPtr.Zero || !form.TrayLifecycleSelfTest()) return 1;
@@ -74,7 +77,7 @@ internal sealed partial class CompanionForm : Form {
     private readonly string directory, config;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private readonly TextBox game = new TextBox(), site = new TextBox(), key = new TextBox();
-    private readonly CheckBox remember = new CheckBox(), startup = new CheckBox(), sendInventory = new CheckBox(), sendAuctions = new CheckBox(), sendQuestCache = new CheckBox(), writeGoldPlan = new CheckBox();
+    private readonly CheckBox remember = new CheckBox(), startup = new CheckBox(), sendInventory = new CheckBox(), sendAuctions = new CheckBox(), sendQuestCache = new CheckBox(), writeGoldPlan = new CheckBox(), tradeAlerts = new CheckBox();
     private readonly Label account = new Label(), status = new Label();
     private readonly Button browse = new Button(), connect = new Button(), start = new Button();
     private Process worker;
@@ -94,7 +97,7 @@ internal sealed partial class CompanionForm : Form {
 
     public CompanionForm(string dataDirectory) {
         directory = dataDirectory; config = Path.Combine(directory, "settings.json");
-        Text = "KutzUI Companion " + typeof(CompanionProgram).Assembly.GetName().Version.ToString(3); ClientSize = new Size(590, 591); StartPosition = FormStartPosition.CenterScreen;
+        Text = "KutzUI Companion " + typeof(CompanionProgram).Assembly.GetName().Version.ToString(3); ClientSize = new Size(590, 620); StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; AutoScaleMode = AutoScaleMode.Font;
         AddLabel("Inventory sync for cr0m", 20, 15, 550, 24);
         AddLabel("Game client folder (contains WTF and Interface)", 20, 49, 550, 22);
@@ -129,10 +132,14 @@ internal sealed partial class CompanionForm : Form {
         // The trade plan from the site, written into KutzGold_Core/Plan.lua when KutzGold is installed; nothing else in the game folder.
         writeGoldPlan.Text = "Write the trade plan into the game (KutzGold)"; writeGoldPlan.Checked = true;
         writeGoldPlan.SetBounds(20, 376, 550, 26); Controls.Add(writeGoldPlan);
-        ConfigureButton(connect, "Connect / save", 20, 417, 130, delegate { Send("connect"); });
-        ConfigureButton(start, "Start", 160, 417, 110, delegate { Send("start"); });
-        ConfigureButton(new Button(), "Pause", 280, 417, 110, delegate { Pause(); });
-        ConfigureButton(new Button(), "Forget key", 400, 417, 170, delegate {
+        // Trade alerts from the same answer, shown as a Windows notification from the tray icon. Unlike the switches above
+        // it stays changeable while running: saved at once and sent to the worker, no restart needed.
+        tradeAlerts.Text = "Trade alerts (Windows notifications)"; tradeAlerts.Checked = true;
+        tradeAlerts.SetBounds(20, 405, 550, 26); Controls.Add(tradeAlerts);
+        ConfigureButton(connect, "Connect / save", 20, 446, 130, delegate { Send("connect"); });
+        ConfigureButton(start, "Start", 160, 446, 110, delegate { Send("start"); });
+        ConfigureButton(new Button(), "Pause", 280, 446, 110, delegate { Pause(); });
+        ConfigureButton(new Button(), "Forget key", 400, 446, 170, delegate {
             Pause(true);
             try {
                 KutzCredentialStore.Remove(Target(Origin())); key.Clear(); sessionKey = ""; sessionSite = "";
@@ -140,10 +147,10 @@ internal sealed partial class CompanionForm : Form {
                 SetStatus("Key removed from this PC. Revoke it on cr0m to invalidate other copies.");
             } catch { SetStatus("Could not remove the saved key. Check Windows Credential Manager."); }
         });
-        account.Text = "Account: not connected"; account.SetBounds(20, 460, 550, 24); Controls.Add(account);
+        account.Text = "Account: not connected"; account.SetBounds(20, 489, 550, 24); Controls.Add(account);
         SetStatus("Paused. Start uploads in the tray; closing this window keeps Companion running.");
-        status.SetBounds(20, 491, 550, 48); Controls.Add(status);
-        AddLabel("Private exports stay in LocalAppData\\KutzUI\\Companion.", 20, 556, 550, 22);
+        status.SetBounds(20, 520, 550, 48); Controls.Add(status);
+        AddLabel("Private exports stay in LocalAppData\\KutzUI\\Companion.", 20, 585, 550, 22);
         try {
             using (var run = Registry.CurrentUser.OpenSubKey(RunPath)) startup.Checked = startupRegistered = (run != null && run.GetValue(StartupName) != null) || File.Exists(LegacyShortcut);
             if (File.Exists(config)) {
@@ -163,11 +170,13 @@ internal sealed partial class CompanionForm : Form {
                 if (settings.ContainsKey("sendAuctions")) sendAuctions.Checked = Convert.ToBoolean(settings["sendAuctions"]);
                 if (settings.ContainsKey("sendQuestCache")) sendQuestCache.Checked = Convert.ToBoolean(settings["sendQuestCache"]);
                 if (settings.ContainsKey("writeGoldPlan")) writeGoldPlan.Checked = Convert.ToBoolean(settings["writeGoldPlan"]);
+                if (settings.ContainsKey("tradeAlerts")) tradeAlerts.Checked = Convert.ToBoolean(settings["tradeAlerts"]);
                 hasPausePreference = settings.ContainsKey("paused");
                 if (hasPausePreference) pausedPreference = Convert.ToBoolean(settings["paused"]);
                 configurationLoaded = settings.ContainsKey("game") && settings.ContainsKey("base");
             }
         } catch { SetStatus("Settings could not be read. Select your folder and reconnect."); }
+        tradeAlerts.CheckedChanged += delegate { TradeAlertsChanged(); };   // after loading: loading is not a change
         InitializeTray();
     }
     private void AddLabel(string text, int x, int y, int w, int h) {
@@ -203,9 +212,20 @@ internal sealed partial class CompanionForm : Form {
         data["version"] = 1; data["game"] = game.Text; data["base"] = site.Text;
         data["remember"] = remember.Checked; data["paused"] = pausedPreference;
         data["sendInventory"] = sendInventory.Checked; data["sendAuctions"] = sendAuctions.Checked; data["sendQuestCache"] = sendQuestCache.Checked; data["writeGoldPlan"] = writeGoldPlan.Checked;
+        data["tradeAlerts"] = tradeAlerts.Checked;
         WriteSettings(data); configurationLoaded = hasPausePreference = true;
         if (!remember.Checked) startup.Checked = false;
         Startup(startup.Checked);
+    }
+    // The trade alerts switch takes effect at once: saved into an existing settings.json (a new one gets it with the
+    // first Connect / save), and the running worker is told, without a new request number, so nothing is restarted.
+    private void TradeAlertsChanged() {
+        try { if (File.Exists(config)) { var data = ReadSettings(); data["tradeAlerts"] = tradeAlerts.Checked; WriteSettings(data); } }
+        catch { SetStatus("The trade alerts setting could not be saved; it applies until Companion exits.", true); }
+        try {
+            if (worker != null && !worker.HasExited)
+                worker.StandardInput.WriteLine(json.Serialize(new Dictionary<string, object> { { "action", "options" }, { "tradeAlerts", tradeAlerts.Checked } }));
+        } catch {}
     }
     private void RememberPause() {
         pausedPreference = true; hasPausePreference = true;
@@ -253,7 +273,8 @@ internal sealed partial class CompanionForm : Form {
             busy = true; EnableSettings(); SetStatus("Connecting...");
             worker.StandardInput.WriteLine(json.Serialize(new Dictionary<string, object> {
                 { "requestId", ++requestId }, { "action", action }, { "game", game.Text }, { "base", origin }, { "key", secret }, { "dataDirectory", directory },
-                { "sendInventory", sendInventory.Checked }, { "sendAuctions", sendAuctions.Checked }, { "sendQuestCache", sendQuestCache.Checked }, { "writeGoldPlan", writeGoldPlan.Checked }
+                { "sendInventory", sendInventory.Checked }, { "sendAuctions", sendAuctions.Checked }, { "sendQuestCache", sendQuestCache.Checked }, { "writeGoldPlan", writeGoldPlan.Checked },
+                { "tradeAlerts", tradeAlerts.Checked }
             }));
         } catch (ArgumentException error) { busy = false; EnableSettings(); SetStatus(error.Message, true); }
         catch (FileNotFoundException error) { busy = false; EnableSettings(); SetStatus(error.Message, true); }
@@ -276,6 +297,8 @@ internal sealed partial class CompanionForm : Form {
         try {
             var message = json.Deserialize<Dictionary<string, object>>(line);
             if (!message.ContainsKey("requestId") || Convert.ToInt32(message["requestId"]) != requestId) return;
+            // A notification event changes no state: { "event": "alerts", "title", "text", "count" }.
+            if (message.ContainsKey("event")) { if (Convert.ToString(message["event"]) == "alerts") ShowTradeAlerts(message); return; }
             string state = Convert.ToString(message["state"]);
             if (state == "connected") {
                 string username = Convert.ToString(message["username"]);
