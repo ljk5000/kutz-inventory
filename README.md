@@ -4,7 +4,7 @@ KutzInventory records your characters' possessions, professions and activity in 
 
 The addon works on its own. Retail and Classic are not supported targets. It has no desktop network access; uploading requires a separate action outside the game.
 
-**Release versions:** KutzInventory **1.24.0** (export 3.17.0) and Companion **0.13.0**. See [release notes](CHANGELOG.md).
+**Release versions:** KutzInventory **1.24.0** (export 3.17.0) and Companion **0.14.0**. See [release notes](CHANGELOG.md).
 
 - [Install the addon](#install-the-addon)
 - [Features and commands](#features-and-commands)
@@ -139,7 +139,7 @@ The addon sends no HTTP requests. Its auction/item API queries go through the ga
 | --- | --- | --- |
 | Companion **Get key** | Opens a browser; the browser handles sign-in | Configured site `/private/settings#wow-upload-key` |
 | Companion **Connect / save** | Bearer key for account verification, no inventory | `GET /api/wow/identity` |
-| Companion **Start**, or a later configured resume | Bearer key and selected data immediately (including pending snapshots), then on game saves/retries; then the new or changed quests of the game's quest cache (0.12.8) and, if KutzGold is installed, its trading data (0.13.0) | `POST /api/wow/import` and/or `POST /api/wow/auctions`; `POST /api/wow/quest-cache`; `POST /api/wow/gold-ledger` |
+| Companion **Start**, or a later configured resume | Bearer key and selected data immediately (including pending snapshots), then on game saves/retries; then the new or changed quests of the game's quest cache (0.12.8) and, if KutzGold is installed, its trading data (0.13.0); with KutzGold installed, a request for the trade plan after the first run and every 15 minutes (0.14.0) | `POST /api/wow/import` and/or `POST /api/wow/auctions`; `POST /api/wow/quest-cache`; `POST /api/wow/gold-ledger`; `GET /api/wow/gold-plan` |
 | CLI with `--upload` | Bearer key and selected export data; immediately, then on saves/retries with `--watch`; the quest cache unless `--no-quest-cache` | `WOW_IMPORT_URL`; auctions use `WOW_AUCTIONS_URL` or the import URL with trailing `/import` replaced by `/auctions`; the quest cache `WOW_QUEST_CACHE_URL` or `/quest-cache` likewise |
 | CLI without `--upload` | Nothing | Local JSON files only |
 
@@ -152,6 +152,8 @@ Auction documents have realm/region/house, scan times and item prices/supply, wi
 From Companion 0.12.8 the uploader also reads the game's own quest cache, `Cache/WDB/<locale>/questcache.wdb` (written by the client, not by the addon), once per run and read-only, and sends the quest facts in it: id, levels, zone or category, quest kind, next quest, XP difficulty and multiplier, money, reward spell, start item, reward items, choices, reputation and currencies. Quest text and anything about the player (character, account, realm, folder, key) are never in these documents, but the set of quest ids says roughly which quests the client has been shown, and the upload is linked to your key. Only quests the site has not yet accepted in that form are sent; the hashes of accepted ones stay in `inventory.json.quest-cache-sent.json`. To leave it out: the CLI takes `--no-quest-cache`; the Companion has **Upload quest facts from the game's cache** in Settings (default on).
 
 From Companion 0.13.0 the uploader also reads each account's `WTF/Account/<account>/SavedVariables/KutzGold.lua` if the KutzGold addon is installed (read-only, parsed without executing Lua, skipped if missing or over 8 MB) and sends it as gzipped JSON to `POST /api/wow/gold-ledger`. Only KutzGold's trading data is sent (`meta`, `owned`, `ledger`, `balance`, and of `probe` only `fullAt`, `client.build` and `deposits`): `chars` (which holds the character GUID), `seen`, `pending`, `lastError`, the rest of `probe`, and every `link` field inside `owned[*].rows[*]` and `ledger[*]` are never sent. Accepted and rejected document hashes stay in `inventory.json.gold-ledger-sent.json` (no API key, path or account folder name); if the site does not offer the feature for your account (HTTP 404/405), it stays quiet and waits 6 hours before asking again.
+
+From Companion 0.14.0, if KutzGold is installed (`Interface/AddOns/KutzGold_Core/KutzGold_Core.toc` exists), the uploader asks the site for your trade plan (`GET /api/wow/gold-plan`) after the first run and every 15 minutes, and writes it into `Interface/AddOns/KutzGold_Core/Plan.lua`, which KutzGold reads at login and on `/reload`. That is the only file the Companion writes under the game folder. The site's text never reaches the file: the answer is checked field by field and the Lua is rebuilt from the checked values ([contract](schema/README.md#trade-plan)); the folder is never created, links and junctions are refused, and the file holds no key, username, site or path. **Write the trade plan into the game (KutzGold)** in Settings switches it off (default on).
 
 The raw Lua file, Windows account name, game-folder path and settings file are not sent as upload fields. See [schemas and field privacy](schema/README.md); inspect local exports before sending them.
 

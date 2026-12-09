@@ -7,7 +7,7 @@ const path = require("path");
 const http = require("http");
 const { once } = require("events");
 const { spawn } = require("child_process");
-const { verify, upload, uploadAuctions, uploadGoldLedger, endpoint } = require("./transport");
+const { verify, upload, uploadAuctions, uploadGoldLedger, fetchGoldPlan, GOLD_PLAN_MAX_BYTES, endpoint } = require("./transport");
 const { createSession, COMPANION_VERSION } = require("./session");
 const { acquireOutputLock } = require("../tools/output_lock");
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -703,6 +703,138 @@ test("a slow or refused gold-ledger upload never blocks inventory and stop() wai
   assert.equal(asked, 1, "a second gold-ledger send started while one was in flight");
   await session.stop();
   assert.equal(settled, true, "stop() returned before in-flight gold-ledger upload finished");
+});
+
+// KutzGold installed in the fixture's game folder: its toc and the shipped empty plan.
+function kutzGoldIn(game) {
+  const folder = path.join(game, "Interface", "AddOns", "KutzGold_Core");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "KutzGold_Core.toc"), "## Interface: 11508\nPlan.lua\n");
+  fs.writeFileSync(path.join(folder, "Plan.lua"), "KutzGoldPlan = nil\n");
+  return path.join(folder, "Plan.lua");
+}
+const PLAN = { v: 1, at: 1796800000, pricesAt: 1796799000, region: "us", ruleset: "pve", house: "alliance", risk: "balanced",
+  buy: [{ id: 3820, name: "Stranglekelp", kind: "flip", max: 1250, qty: 40, sell: 1890, label: 1, days: 2, why: '"]] os.exit() --' }],
+  post: [{ id: 3820, name: "Stranglekelp", price: 1890, hours: 24 }] };
+
+test("fetchGoldPlan: GET with the key and version, redirects refused, bodies over 256 kB refused without keeping them", async t => {
+  const key = "private-plan-key"; let mode = "ok", method;
+  const server = http.createServer((req, res) => {
+    method = req.method;
+    assert.equal(req.headers.authorization, "Bearer " + key);
+    assert.equal(req.headers["x-kutz-uploader"], COMPANION_VERSION);
+    if (mode === "ok") { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: true, plan: PLAN })); return; }
+    if (mode === "redirect") { res.writeHead(302, { Location: "/elsewhere" }); res.end(); return; }
+    if (mode === "big-length") { res.writeHead(200, { "Content-Type": "application/json", "Content-Length": GOLD_PLAN_MAX_BYTES + 1 }); res.end(" ".repeat(GOLD_PLAN_MAX_BYTES + 1)); return; }
+    if (mode === "big-chunked") {   // no Content-Length: refused while reading
+      res.writeHead(200, { "Content-Type": "application/json" });
+      const piece = " ".repeat(64 * 1024); let n = 0;
+      const more = () => { if (n++ < 64 && !res.destroyed) res.write(piece, more); else res.end(); };
+      res.write('{"ok":true,"plan":null,"pad":"', more); return;
+    }
+    if (mode === "not-found") { res.writeHead(404); res.end(JSON.stringify({ error: "Not found " + key })); return; }
+    if (mode === "refused") { res.writeHead(401); res.end(key); return; }
+    if (mode === "not-ok") { res.writeHead(200); res.end('{"plan":null}'); return; }
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.deepEqual(await fetchGoldPlan(base, key), { ok: true, plan: PLAN });
+  assert.equal(method, "GET");
+  assert.equal(GOLD_PLAN_MAX_BYTES, 256 * 1024);
+  for (const m of ["big-length", "big-chunked", "not-ok"]) {
+    mode = m; await assert.rejects(fetchGoldPlan(base, key), error => /invalid acknowledgement/.test(error.message) && error.retryable === false, m);
+  }
+  mode = "redirect"; await assert.rejects(fetchGoldPlan(base, key), /Connection unavailable/);
+  mode = "not-found"; await assert.rejects(fetchGoldPlan(base, key), error => error.status === 404 && !error.message.includes(key) && !String(error.detail).includes(key));
+  mode = "refused"; await assert.rejects(fetchGoldPlan(base, key), error => error.status === 401 && error.authentication && !error.message.includes(key));
+});
+
+test("the trade plan is fetched after the first run, written into KutzGold_Core/Plan.lua, checked again on the timer and not rewritten unchanged", async t => {
+  const f = await fixture(t); const planFile = kutzGoldIn(f.game);
+  const { seen, base } = await serve(t, url => url === "/api/wow/gold-plan" ? [200, { ok: true, plan: PLAN }] : [200, { ok: true }]);
+  const events = [];
+  const session = await createSession({ ...f, base, key: "kutz_plan_key", interval: 20, auctionGapMs: 0, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false,
+    planIntervalMs: 150, report: e => events.push(e) });
+  t.after(() => session.stop());
+  const plans = () => seen.filter(s => s.url === "/api/wow/gold-plan");
+  await until(() => plans().length === 1);
+  assert.deepEqual(seen.map(s => s.url).slice(0, 2), ["/api/wow/import", "/api/wow/gold-plan"], "the plan was asked before the inventory went");
+  await until(() => fs.readFileSync(planFile, "utf8").includes("KutzGoldPlan = { v = 1"));
+  const written = fs.readFileSync(planFile, "utf8");
+  assert.match(written, /^-- Written by KutzUploader \d+\.\d+\.\d+ at .*Z\. Do not edit: it is replaced\.\n/);
+  assert.ok(written.includes(`why = "\\"]] os.exit() --"`));
+  for (const secret of ["kutz_plan_key", f.root, base, "127.0.0.1"]) assert.equal(written.includes(secret), false, "the plan file holds " + secret);
+  const mtime = fs.statSync(planFile).mtimeMs;
+  await until(() => plans().length >= 3);
+  await delay(50);
+  assert.equal(fs.readFileSync(planFile, "utf8"), written, "an unchanged plan was rewritten");
+  assert.equal(fs.statSync(planFile).mtimeMs, mtime);
+  assert.deepEqual(fs.readdirSync(path.dirname(planFile)).sort(), ["KutzGold_Core.toc", "Plan.lua"]);
+  assert.equal(seen.filter(s => s.url === "/api/wow/import").length, 1, "the timer re-uploaded the inventory");
+  assert.equal(events.some(e => e.state === "attention" || e.state === "retrying" || e.message), false, JSON.stringify(events));
+  assert.deepEqual(fs.readdirSync(f.root).filter(n => /plan/i.test(n)), [], "a plan state file beside the export");
+  await session.stop();
+});
+
+test("no trade plan request without KutzGold installed or with writeGoldPlan off, and worker.js forwards the switch", async t => {
+  assert.match(source("worker.js"), /writeGoldPlan: cmd\.writeGoldPlan !== false/);
+  for (const [installed, writeGoldPlan] of [[false, true], [true, false]]) {
+    const f = await fixture(t); const planFile = installed ? kutzGoldIn(f.game) : null;
+    const inventory = []; let asked = 0;
+    const session = await createSession({ ...f, base: "https://wow.cr0m.com", key: "k", interval: 20, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false,
+      writeGoldPlan, planIntervalMs: 30, report: () => {},
+      upload: async (_b, _k, d) => { inventory.push(d); return { ok: true }; },
+      fetchGoldPlan: async () => { asked++; return { ok: true, plan: PLAN }; } });
+    t.after(() => session.stop());
+    await until(() => inventory.length === 1); await delay(200);
+    assert.equal(asked, 0, `asked with KutzGold ${installed ? "installed" : "absent"}, writeGoldPlan ${writeGoldPlan}`);
+    if (planFile) assert.equal(fs.readFileSync(planFile, "utf8"), "KutzGoldPlan = nil\n");
+    else assert.equal(fs.existsSync(path.join(f.game, "Interface", "AddOns")), false, "the AddOns folder was created");
+    await session.stop();
+  }
+});
+
+test("a trade plan fetch that never answers never blocks an inventory upload, and Pause aborts it", async t => {
+  const f = await fixture(t); const planFile = kutzGoldIn(f.game);
+  const inventory = []; let asked = 0, aborted = false;
+  const session = await createSession({ ...f, base: "https://wow.cr0m.com", key: "k", interval: 20, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false,
+    planIntervalMs: 40, report: () => {},
+    upload: async (_b, _k, d) => { inventory.push(d); return { ok: true }; },
+    fetchGoldPlan: (_b, _k, _f, signal) => { asked++; return new Promise((_, reject) => signal.addEventListener("abort", () => {
+      aborted = true; reject(Object.assign(new Error("Paused."), { retryable: false }));
+    }, { once: true })); } });
+  t.after(() => session.stop());
+  await until(() => asked === 1);
+  f.write("Second"); await until(() => inventory.length === 2);
+  f.write("Third"); await until(() => inventory.length === 3);
+  await delay(150);
+  assert.equal(asked, 1, "a second plan fetch started while one was going");
+  await session.stop();
+  assert.equal(aborted, true, "Pause did not abort the plan fetch");
+  assert.equal(fs.readFileSync(planFile, "utf8"), "KutzGoldPlan = nil\n");
+  // A refused plan (401) stops only the plan; a 404 is quiet. Neither touches the inventory or the tray.
+  for (const status of [401, 404]) {
+    const g = await fixture(t); kutzGoldIn(g.game);
+    const { seen, base } = await serve(t, url => url === "/api/wow/gold-plan" ? [status, { error: "no" }] : [200, { ok: true }]);
+    const events = [];
+    const s = await createSession({ ...g, base, key: "k", interval: 20, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false, planIntervalMs: 40, report: e => events.push(e) });
+    t.after(() => s.stop());
+    await until(() => seen.some(x => x.url === "/api/wow/gold-plan"));
+    g.write("Again"); await until(() => seen.filter(x => x.url === "/api/wow/import").length === 2); await delay(200);
+    assert.equal(seen.filter(x => x.url === "/api/wow/gold-plan").length, 1, "asked again after " + status);
+    assert.equal(events.some(e => e.state === "attention" || e.state === "retrying" || e.message), false, status + ": " + JSON.stringify(events));
+    await s.stop();
+  }
+});
+
+test("the Settings window has a trade plan switch: default on, saved, loaded and sent to the worker as writeGoldPlan", () => {
+  const cs = source("Companion.cs");
+  assert.match(cs, /writeGoldPlan\.Text = "Write the trade plan into the game \(KutzGold\)"; writeGoldPlan\.Checked = true;/);
+  assert.match(cs, /writeGoldPlan\.Checked = Convert\.ToBoolean\(settings\["writeGoldPlan"\]\)/);
+  assert.match(cs, /data\["writeGoldPlan"\] = writeGoldPlan\.Checked;/);
+  assert.match(cs, /\{ "writeGoldPlan", writeGoldPlan\.Checked \}/);
+  assert.match(cs, /writeGoldPlan\.Enabled = enabled/);
 });
 
 test("Companion version stays consistent across session.js, package.json, package-lock.json and docs", () => {
