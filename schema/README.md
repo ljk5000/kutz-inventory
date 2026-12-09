@@ -668,6 +668,42 @@ Consumer guidance:
 - Expected answers: 2xx with a JSON body `{ "ok": true }` to accept (anything else counts as a failure, nothing is recorded); 404/405 if the endpoint does not exist (the Companion logs it once, records nothing and asks again only after its next start); 400/413/422 to refuse a document (it is not sent again until its quests change); 401/403/426 to refuse this endpoint (nothing is recorded, the Companion stops asking until its next start, and the inventory and auction uploads go on); 429 with `Retry-After` (three tries, capped at 60 s). Other failures are retried at the next run. Validate each document against the schema; it allows no extra keys.
 - Which quest ids a user's cache holds says roughly which quests their client has been shown; treat the set as account-linked activity, not as public data.
 
+## Trade plan
+
+Companion 0.14.0 and later ask `GET /api/wow/gold-plan` (bearer upload key, same headers and 20-second timeout as the uploads, redirects refused) when the KutzGold addon is installed, and write the answer into `<game>/Interface/AddOns/KutzGold_Core/Plan.lua`. There is no JSON Schema file for it; this section is the contract. `tools/gold_plan_writer.js` holds the checks.
+
+Answers: 200 `{ "ok": true, "plan": null }` (no plan now), or 200 `{ "ok": true, "plan": { ... } }`. 404/405 means no trade plan on this site or for this member (asked again after 6 hours); 401/403/426 stop it for the session; 429 with `Retry-After` (capped at 60 s); other failures are tried at the next check (every 15 minutes). Bodies over 256 kB are refused. A 2xx that is not `{ "ok": true }` with a `plan` key, or a plan that fails the checks below, changes nothing.
+
+Plan (`at`, `pricesAt`: Unix seconds; prices: copper per unit):
+
+| Key | Required | Check |
+| --- | --- | --- |
+| `v` | yes | exactly `1` |
+| `at` | yes | integer 1–4,000,000,000 |
+| `pricesAt` | no | integer 1–4,000,000,000 |
+| `region`, `ruleset`, `house` | yes | `^[a-z0-9_-]{1,20}$` |
+| `risk` | no | `^[a-z0-9_-]{1,20}$` |
+| `buy` | no (empty) | list; anything else ignores the plan |
+| `post` | no (empty) | list; anything else ignores the plan |
+
+`buy` rows: `id` (1–2³¹−1), `kind` (`"flip"` or `"vendor"`), `max` (price, 1–10¹¹) and `qty` (1–100,000) are required; `name`, `sell` (price), `label` (1–3), `days` (0–365) and `why` are optional. `post` rows: `id` and `price` required; `name`, `hours` (2, 8 or 24) and `why` optional. A missing or failing required field drops the row; a failing optional field is left out; a failing top-level field ignores the whole plan. Numbers must be JSON numbers that are safe integers (no strings, fractions, negative values where the range starts at 1, or 1e999). `name` and `why` keep their first 200 code points, with U+0000–U+001F, U+007F, U+2028 and U+2029 as spaces and a lone surrogate as U+FFFD. Unknown keys are dropped. Only the first 50 valid rows of each list are kept.
+
+The file, UTF-8 without a byte order mark, `\n` line ends, one row per line, keys in this order and only those present:
+
+```lua
+-- Written by KutzUploader 0.14.0 at 2026-12-08T12:00:00.000Z. Do not edit: it is replaced.
+KutzGoldPlan = { v = 1, at = 1796800000, pricesAt = 1796799000, region = "us", ruleset = "pve", house = "alliance", risk = "balanced",
+  buy = {
+    { id = 3820, name = "Stranglekelp", kind = "flip", max = 1250, qty = 40, sell = 1890, label = 1, days = 2, why = "..." },
+  },
+  post = {
+    { id = 3820, name = "Stranglekelp", price = 1890, hours = 24, why = "..." },
+  },
+}
+```
+
+With no plan the file is the header line and `KutzGoldPlan = nil`, written only over a plan. Strings are double-quoted with `\` written as `\\` and `"` as `\"`, nothing else escaped and long brackets never used; numbers are written as decimal integers. A file whose content after the header comment matches the new content is not rewritten.
+
 ## Versioning and consumers
 
 Versions live in `SCHEMA_VERSION`, `SCHEMA_VERSION_3` and `AUCTION_SCHEMA_VERSION` in `tools/convert.js`. Keep schema/output changes together. Description-only cleanup that does not change the contract need not create a new output version; a compatibility-rule correction should use a patch.

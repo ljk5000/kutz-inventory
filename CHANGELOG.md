@@ -1,5 +1,14 @@
 # Release notes
 
+## Companion 0.14.0
+
+- **Writes the trade plan into KutzGold.** With the KutzGold addon installed (`<game>/Interface/AddOns/KutzGold_Core/KutzGold_Core.toc` is a file), the Companion asks `GET /api/wow/gold-plan` once after the first run of each Start/resume and then every 15 minutes while watching, and writes the plan into `Interface/AddOns/KutzGold_Core/Plan.lua`, which KutzGold reads at login and on `/reload` (`tools/gold_plan_writer.js`). This is the one file the Companion writes under the game folder; nothing else there is written, created or deleted.
+- The site's text never reaches the file. The answer is parsed as JSON and every field checked (names, types, bounds; [contract](schema/README.md#trade-plan)); the Lua text is built from the checked values only. Unknown fields and failing rows are dropped, a plan with a bad top level is ignored whole (the old file stays), at most 50 buy and 50 post rows are written, names and reasons are cut to 200 characters with control characters replaced, strings are double-quoted with only `\\` and `\"` escaped, numbers are safe integers. Answers over 256 kB are refused while reading.
+- Never creates the folder; refuses a `KutzGold_Core` folder or `Plan.lua` that is a link or junction or resolves outside the selected game folder; writes `Plan.lua.tmp` and renames it over `Plan.lua`, so a failed write keeps the old file. An unchanged plan is not rewritten; "no plan" writes `KutzGoldPlan = nil` only over a plan. The file holds no key, username, site or path, and no state file is added.
+- No request without KutzGold installed. 404/405: quiet, asked again after 6 hours. 401/403/426: not asked again until the next Start. 429: `Retry-After` capped at 60 s. 5xx and network errors: the next check. Started and never waited for, one at a time; it cannot delay or fail the inventory and auction uploads, and Pause aborts it. One tray message per session at most, when the file cannot be written.
+- Settings: **Write the trade plan into the game (KutzGold)**, default on, saved as `writeGoldPlan`. The CLI does not fetch the plan.
+- Bundles KutzInventory 1.24.0 and sends inventory export 3.17.0, as 0.13.0.
+
 ## Companion 0.13.0
 
 - Reads each account's `WTF/Account/<account>/SavedVariables/KutzGold.lua` (when the KutzGold addon is installed) without executing it and uploads it as gzipped JSON to `POST /api/wow/gold-ledger`, started after the inventory and auction uploads and never waited for (`tools/gold_ledger_sender.js`). A change to `KutzGold.lua` alone triggers a run without re-uploading an unchanged inventory.

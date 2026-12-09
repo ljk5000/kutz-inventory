@@ -17,6 +17,7 @@ async function command(cmd) {
   if (cmd.action === "start") session = await createSession({
     game: cmd.game, output: path.join(cmd.dataDirectory, "inventory.json"), base: cmd.base, key: cmd.key, username: account.username, report: emit,
     sendInventory: cmd.sendInventory !== false, sendAuctions: cmd.sendAuctions !== false, sendQuestCache: cmd.sendQuestCache !== false, sendGoldLedger: cmd.sendGoldLedger !== false,
+    writeGoldPlan: cmd.writeGoldPlan !== false,
   });
 }
 const input = readline.createInterface({ input: process.stdin });

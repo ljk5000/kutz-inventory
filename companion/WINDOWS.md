@@ -2,9 +2,11 @@
 
 This is the uploader called KutzUploader on wow.cr0m.com. The portable package targets Windows 10/11 x64, includes its Node runtime, and uses Windows .NET Framework for the settings/tray UI. No separate Node/npm install or administrator access is needed. Addon and bundle versions are independent: `build.json` identifies the app build; `AddOns/KutzInventory/KutzInventory.toc` identifies the included addon.
 
-## Companion 0.13.0 · KutzInventory 1.24.0
+## Companion 0.14.0 · KutzInventory 1.24.0
 
-This release also reads `SavedVariables/KutzGold.lua` (when KutzGold is installed) and uploads only its trading data to `POST /api/wow/gold-ledger`—never character GUIDs (`chars`), item links, `seen`, `pending`, `lastError` or the rest of `probe`. It runs after the inventory and auction uploads, stays quiet if KutzGold is not installed or the site does not offer the feature for your account (waiting 6 hours after HTTP 404/405), and bundles KutzInventory 1.24.0 (export 3.17.0).
+This release asks the site for your trade plan when KutzGold is installed (after Start and every 15 minutes) and writes it into KutzGold's own `Interface/AddOns/KutzGold_Core/Plan.lua`, which the game reads at login and on `/reload`. That is the only file the Companion writes in the game folder. The plan is checked field by field and the file is rebuilt from the checked values, never copied from the site; links and junctions are refused and the folder is never created. **Write the trade plan into the game (KutzGold)** in Settings switches it (default on). Without KutzGold nothing is asked.
+
+Companion 0.13.0 also reads `SavedVariables/KutzGold.lua` (when KutzGold is installed) and uploads only its trading data to `POST /api/wow/gold-ledger`—never character GUIDs (`chars`), item links, `seen`, `pending`, `lastError` or the rest of `probe`. It runs after the inventory and auction uploads, stays quiet if KutzGold is not installed or the site does not offer the feature for your account (waiting 6 hours after HTTP 404/405), and bundles KutzInventory 1.24.0 (export 3.17.0).
 
 Companion 0.12.9 bundles KutzInventory 1.24.0 and sends export 3.17.0: what waits in each character's mailbox (never a sender or subject), the instances it is saved to, its profession cooldowns and when the addon first saw it. Nothing else about the app changes.
 
@@ -18,7 +20,7 @@ Companion 0.12.7 trims already-acknowledged `observations` before upload using t
 2. With the game closed, copy `AddOns/KutzInventory` into your WoW Forever client's `Interface/AddOns` folder. Check `Interface/AddOns/KutzInventory/KutzInventory.toc`, then enable **cr0m Inventory** in game. It needs no other addon.
 3. Run **KutzUICompanion.exe**, keeping **KutzInventoryUploader.exe** beside it. Select the client folder containing `WTF` and `Interface`.
 4. Leave the site as `https://wow.cr0m.com`, the optional receiving website, or select your own compatible HTTPS origin. **Get key** opens `/private/settings#wow-upload-key` in your browser. Generate an upload key there and paste it into Companion. The receiving site controls permissions and expiry.
-5. Choose **Upload my characters** and/or **Upload auction house prices** (both default on), and whether to **Upload quest facts from the game's cache** (default on). **Connect / save** verifies the key and displays the server-returned username. Remember securely defaults on; without it the key lasts only for the app session.
+5. Choose **Upload my characters** and/or **Upload auction house prices** (both default on), whether to **Upload quest facts from the game's cache** (default on), and whether to **Write the trade plan into the game (KutzGold)** (default on). **Connect / save** verifies the key and displays the server-returned username. Remember securely defaults on; without it the key lasts only for the app session.
 6. Click **Start**. It sends existing saved data immediately; `/reload` or logout in game produces later saves/uploads. The app reads **all accounts under that client's `WTF/Account`**, with no account/character picker.
 
 ## What runs, reads and sends
@@ -35,7 +37,9 @@ From 0.12.8, after the inventory and auction uploads of each run, the worker als
 
 From 0.13.0, when KutzGold is installed, the worker also reads each account's `SavedVariables/KutzGold.lua` (read-only, parsed without executing Lua, skipped if over 8 MB) and sends gzipped JSON to `POST /api/wow/gold-ledger` after the inventory and auction uploads. Only trading data is sent (`meta`, `owned`, `ledger`, `balance`, and of `probe` only `fullAt`, `client.build` and `deposits`); `chars` (character GUIDs), `seen`, `pending`, `lastError`, the rest of `probe` and item links are never sent. A change to `KutzGold.lua` alone triggers an upload without re-sending unchanged inventory. If the site answers HTTP 404/405, nothing is recorded, no message is shown, and the uploader waits 6 hours before asking again.
 
-The app does the tray/settings, credential storage, conversion, upload/retry and optional startup described here. It has no self-updater, telemetry endpoint, gameplay automation, game-memory reader, unrelated-folder search, installed service or remote-code download. It runs with your normal Windows user's filesystem/network rights, not in a sandbox.
+From 0.14.0, when `Interface/AddOns/KutzGold_Core/KutzGold_Core.toc` exists, the worker asks `GET /api/wow/gold-plan` after the first run and every 15 minutes and writes the plan into `Interface/AddOns/KutzGold_Core/Plan.lua` (through `Plan.lua.tmp` and a rename; an unchanged plan is not rewritten). Only checked values are written: whole numbers within bounds, names and reasons cut to 200 characters without control characters, at most 50 rows each to buy and to post. If the folder or file is a link or junction, or resolves outside the game folder, nothing is written. HTTP 404/405 waits 6 hours; 401/403/426 stops it until the next Start; neither shows a message.
+
+The app does the tray/settings, credential storage, conversion, upload/retry and optional startup described here. Under the game folder it writes only KutzGold's `Plan.lua`. It has no self-updater, telemetry endpoint, gameplay automation, game-memory reader, unrelated-folder search, installed service or remote-code download. It runs with your normal Windows user's filesystem/network rights, not in a sandbox.
 
 ## Retries, tray and startup
 
