@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -15,6 +16,7 @@ internal sealed partial class CompanionForm {
     private readonly Icon normalIcon = LoadCompanionIcon(SystemInformation.SmallIconSize), windowIcon = LoadCompanionIcon(SystemInformation.IconSize), warningIcon = (Icon)SystemIcons.Warning.Clone();
     private bool exitRequested, trayDisposed, hideAfterStart, attention, startupRegistered;
     private string lastUpload;
+    private string lastBalloonTitle, lastBalloonText;   // what the last trade alert notification said (self-test)
 
     private static Icon LoadCompanionIcon(Size size) {
         using (var stream = typeof(CompanionProgram).Assembly.GetManifestResourceStream("KutzUI.Companion.ico")) {
@@ -99,6 +101,35 @@ internal sealed partial class CompanionForm {
             default: return state;
         }
     }
+    // The site's words for a notification: untrusted. Control characters (and U+2028, U+2029) become spaces, a lone
+    // surrogate U+FFFD, the ends are trimmed, and the text is cut to max UTF-16 units without splitting a pair.
+    internal static string BalloonText(object value, int max) {
+        string text = value as string ?? "";
+        var clean = new StringBuilder(Math.Min(text.Length, max + 2));
+        for (int i = 0; i < text.Length && clean.Length <= max + 1; i++) {
+            char c = text[i];
+            if (Char.IsHighSurrogate(c) && i + 1 < text.Length && Char.IsLowSurrogate(text[i + 1])) { clean.Append(c).Append(text[++i]); continue; }
+            char piece = Char.IsSurrogate(c) ? '\uFFFD' : Char.IsControl(c) || c == '\u2028' || c == '\u2029' ? ' ' : c;
+            if (clean.Length == 0 && Char.IsWhiteSpace(piece)) continue;   // leading blanks are not kept
+            clean.Append(piece);
+        }
+        string result = clean.ToString().Trim();
+        if (result.Length > max) {
+            int cut = Char.IsHighSurrogate(result[max - 1]) ? max - 1 : max;
+            result = result.Substring(0, cut).TrimEnd();
+        }
+        return result;
+    }
+    // One balloon from the tray icon for new trade alerts, only while the switch is on. Clicking it does nothing.
+    // Windows keeps at most 63 characters of the title and 255 of the text.
+    private void ShowTradeAlerts(Dictionary<string, object> message) {
+        if (trayDisposed || closing || !tradeAlerts.Checked) return;
+        string title = BalloonText(message.ContainsKey("title") ? message["title"] : null, 63);
+        string text = BalloonText(message.ContainsKey("text") ? message["text"] : null, 255);
+        if (title == "") title = "KutzGold trade alert";
+        if (text == "") text = title;
+        try { tray.ShowBalloonTip(10000, title, text, ToolTipIcon.Info); lastBalloonTitle = title; lastBalloonText = text; } catch {}
+    }
     private void DisposeTray() {
         tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); normalIcon.Dispose(); windowIcon.Dispose(); warningIcon.Dispose(); trayDisposed = true;
     }
@@ -107,6 +138,35 @@ internal sealed partial class CompanionForm {
         string expected = saved == "https://example.com" ? saved : WowSite;
         if (site.Text != expected || Convert.ToString(stored["base"]) != expected || Convert.ToInt32(stored["futureOption"]) != 42)
             throw new InvalidOperationException("A saved cr0m.com site must move to " + WowSite + " and be saved back; other sites and settings must stay.");
+        return true;
+    }
+    // The trade alerts switch and notification, without a worker. Expects the settings file of the site-move test.
+    internal bool TradeAlertsSelfTest() {
+        if (!tradeAlerts.Checked || !tradeAlerts.Enabled) throw new InvalidOperationException("Trade alerts must default on and stay changeable.");
+        string json1 = "{\"event\":\"alerts\",\"title\":\"Copper\\u0000 Bar\\n\",\"text\":\"" + new String('x', 400) + "\",\"count\":1,\"requestId\":" + requestId + "}";
+        string before = status.Text;
+        Receive(json1); Application.DoEvents();
+        if (lastBalloonTitle != "Copper  Bar" || lastBalloonText != new String('x', 255) || status.Text != before || running || busy)
+            throw new InvalidOperationException("An alert event must show one cleaned, cut notification and change no state.");
+        lastBalloonTitle = lastBalloonText = null;
+        Receive("{\"event\":\"alerts\",\"title\":\"Stale\",\"text\":\"x\",\"requestId\":" + (requestId + 1) + "}");
+        if (lastBalloonTitle != null) throw new InvalidOperationException("An event of another request must be ignored.");
+        tradeAlerts.Checked = false;
+        var stored = ReadSettings();
+        if (Convert.ToBoolean(stored["tradeAlerts"]) || Convert.ToInt32(stored["futureOption"]) != 42 || !stored.ContainsKey("base"))
+            throw new InvalidOperationException("Turning trade alerts off must be saved at once without losing other settings.");
+        Receive("{\"event\":\"alerts\",\"title\":\"Off\",\"text\":\"x\",\"requestId\":" + requestId + "}");
+        if (lastBalloonTitle != null) throw new InvalidOperationException("No notification while trade alerts are off.");
+        using (var reloaded = new CompanionForm(directory)) {
+            if (reloaded.tradeAlerts.Checked) throw new InvalidOperationException("The trade alerts switch must load as saved.");
+        }
+        tradeAlerts.Checked = true;
+        if (!Convert.ToBoolean(ReadSettings()["tradeAlerts"])) throw new InvalidOperationException("Turning trade alerts on must be saved.");
+        string pair = "\uD83D\uDE00";
+        if (BalloonText(null, 63) != "" || BalloonText(42, 63) != "" || BalloonText(" a\u2028b\u0007c\u0085 ", 63) != "a b c"
+            || BalloonText("x\uD800y\uDC00", 63) != "x\uFFFDy\uFFFD" || BalloonText(new String('a', 62) + pair, 63) != new String('a', 62)
+            || BalloonText(new String('a', 61) + pair, 63) != new String('a', 61) + pair || BalloonText(new String(' ', 500) + "z", 63) != "z")
+            throw new InvalidOperationException("Notification text must be cleaned and cut without splitting a surrogate pair.");
         return true;
     }
     // Runs on Windows CI against the actual packaged worker. No real user credentials or startup entries are changed.

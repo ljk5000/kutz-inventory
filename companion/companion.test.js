@@ -837,6 +837,166 @@ test("the Settings window has a trade plan switch: default on, saved, loaded and
   assert.match(cs, /writeGoldPlan\.Enabled = enabled/);
 });
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 0.15.0: the price list into KutzGold_Prices/Prices.lua and trade alerts as one Windows notification
+// ---------------------------------------------------------------------------------------------------------------------
+function kutzGoldPricesIn(game) {
+  const folder = path.join(game, "Interface", "AddOns", "KutzGold_Prices");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "KutzGold_Prices.toc"), "## Interface: 11508\n## LoadOnDemand: 1\nPrices.lua\n");
+  fs.writeFileSync(path.join(folder, "Prices.lua"), "KutzGoldPrices = nil\n");
+  return path.join(folder, "Prices.lua");
+}
+const PRICE_LIST = { v: 1, at: 1796800000, pricesAt: 1796799000, region: "us", ruleset: "pve", house: "alliance", rows: [[3820, 1890, 1500, 40, 1250], [2589, 120, 0, -1, 0]] };
+const alertOf = (kind, id, title) => ({ k: `${kind}:${id}`, id, title, text: `${title}: made-up text.` });
+
+test("prices and alerts: Prices.lua written beside the plan, one notification event, not repeated by the timer, no key anywhere", async t => {
+  const f = await fixture(t); const planFile = kutzGoldIn(f.game); const pricesFile = kutzGoldPricesIn(f.game);
+  const key = "kutz_prices_key_0123456789";
+  let alerts = [alertOf("target", 3820, "Stranglekelp under target")];
+  const { seen, base } = await serve(t, url => url === "/api/wow/gold-plan"
+    ? [200, { ok: true, plan: PLAN, prices: PRICE_LIST, alerts }] : [200, { ok: true }]);
+  const events = [];
+  const session = await createSession({ ...f, base, key, interval: 20, auctionGapMs: 0, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false,
+    planIntervalMs: 120, report: e => events.push(e) });
+  t.after(() => session.stop());
+  const plans = () => seen.filter(s => s.url === "/api/wow/gold-plan");
+  await until(() => fs.readFileSync(pricesFile, "utf8").includes("KutzGoldPrices = {"));
+  await until(() => events.some(e => e.event === "alerts"));
+  const written = fs.readFileSync(pricesFile, "utf8");
+  assert.match(written, /^-- KutzGold prices, written by KutzUploader \d+\.\d+\.\d+\. Replaced every few minutes: do not edit\.\n/);
+  assert.ok(written.includes('    [2589] = "120 0 -1 0",\n    [3820] = "1890 1500 40 1250",\n'));
+  assert.ok(written.includes('{ k = "target:3820", id = 3820, title = "Stranglekelp under target", text = "Stranglekelp under target: made-up text." }'));
+  assert.ok(fs.readFileSync(planFile, "utf8").includes("KutzGoldPlan = { v = 1"));
+  assert.deepEqual(events.filter(e => e.event), [{ event: "alerts", title: "Stranglekelp under target", text: "Stranglekelp under target: made-up text.", count: 1 }]);
+  const mtime = fs.statSync(pricesFile).mtimeMs;
+  await until(() => plans().length >= 3);
+  await delay(50);
+  assert.equal(events.filter(e => e.event).length, 1, "the same alert was announced again");
+  assert.equal(fs.statSync(pricesFile).mtimeMs, mtime, "unchanged prices were rewritten");
+  // A second alert: announced alone, the first is not repeated. Several at once: one notification.
+  alerts = [alertOf("target", 3820, "Stranglekelp under target"), alertOf("sell", 2589, "Sell Linen Cloth")];
+  await until(() => events.filter(e => e.event).length === 2);
+  assert.deepEqual(events.filter(e => e.event)[1], { event: "alerts", title: "Sell Linen Cloth", text: "Sell Linen Cloth: made-up text.", count: 1 });
+  alerts = [alertOf("buy", 1, "One"), alertOf("buy", 2, "Two"), alertOf("buy", 3, "Three echoes " + key)];
+  await until(() => events.filter(e => e.event).length === 3);
+  assert.deepEqual(events.filter(e => e.event)[2], { event: "alerts", title: "KutzGold: 3 trade alerts", text: "One · Two · Three echoes [redacted]", count: 3 });
+  await delay(300);
+  assert.equal(events.filter(e => e.event).length, 3);
+  for (const e of events) assert.equal(JSON.stringify(e).includes(key), false, "the key in an event");
+  assert.equal(events.some(e => e.state === "attention" || e.state === "retrying" || e.message), false, JSON.stringify(events));
+  assert.deepEqual(fs.readdirSync(path.dirname(pricesFile)).sort(), ["KutzGold_Prices.toc", "Prices.lua"]);
+  assert.deepEqual(fs.readdirSync(f.root).filter(n => /plan|price|alert/i.test(n)), [], "a state file beside the export");
+  await session.stop();
+});
+
+test("trade alerts off: nothing announced or remembered, the alerts still written; a shared memory carries over sessions", async t => {
+  const { createAlertMemory } = require("../tools/gold_plan_writer");
+  const f = await fixture(t); kutzGoldIn(f.game); const pricesFile = kutzGoldPricesIn(f.game);
+  const answer = { ok: true, plan: null, prices: PRICE_LIST, alerts: [alertOf("buy", 2589, "Buy Linen Cloth")] };
+  const memory = createAlertMemory();
+  const opts = { ...f, base: "https://wow.cr0m.com", key: "k", interval: 20, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false,
+    upload: async () => ({ ok: true }), fetchGoldPlan: async () => answer, alertMemory: memory };
+  let on = false; const events = [];
+  const off = await createSession({ ...opts, tradeAlerts: () => on, report: e => events.push(e) });
+  t.after(() => off.stop());
+  await until(() => fs.readFileSync(pricesFile, "utf8").includes('k = "buy:2589"'));
+  await delay(100);
+  await off.stop();
+  assert.equal(events.some(e => e.event), false, "announced while off");
+  assert.equal(memory.size, 0, "remembered while off");
+  for (const tradeAlerts of [false]) {
+    const quiet = []; const s = await createSession({ ...opts, tradeAlerts, report: e => quiet.push(e) });
+    await delay(200); await s.stop();
+    assert.equal(quiet.some(e => e.event), false);
+  }
+  // On: announced once; a new session (Pause, Start) with the same memory does not announce it again.
+  on = true;
+  const first = []; const a = await createSession({ ...opts, tradeAlerts: () => on, report: e => first.push(e) });
+  await until(() => first.some(e => e.event === "alerts")); await a.stop();
+  const second = []; const b = await createSession({ ...opts, report: e => second.push(e) });
+  await delay(250); await b.stop();
+  assert.equal(second.some(e => e.event), false, "announced again after Pause and Start");
+});
+
+test("the Settings window has a trade alerts switch: default on, saved, loaded, sent with start and live; the tray shows one balloon", () => {
+  const cs = source("Companion.cs"), tray = source("Companion.Tray.cs");
+  assert.match(cs, /tradeAlerts\.Text = "Trade alerts \(Windows notifications\)"; tradeAlerts\.Checked = true;/);
+  assert.match(cs, /tradeAlerts\.Checked = Convert\.ToBoolean\(settings\["tradeAlerts"\]\)/);
+  assert.match(cs, /data\["tradeAlerts"\] = tradeAlerts\.Checked;/);
+  assert.match(cs, /\{ "tradeAlerts", tradeAlerts\.Checked \}/);
+  assert.match(cs, /\{ "action", "options" \}, \{ "tradeAlerts", tradeAlerts\.Checked \}/);
+  assert.doesNotMatch(cs, /tradeAlerts\.Enabled = enabled/, "the switch must stay changeable while running");
+  assert.match(cs, /alerts\.TradeAlertsSelfTest\(\)/);
+  assert.match(tray, /tray\.ShowBalloonTip\(/);
+  assert.match(tray, /BalloonText\(message\.ContainsKey\("title"\) \? message\["title"\] : null, 63\)/);
+  assert.match(tray, /BalloonText\(message\.ContainsKey\("text"\) \? message\["text"\] : null, 255\)/);
+  assert.doesNotMatch(tray, /BalloonTipClicked/, "clicking the balloon does nothing");
+  const worker = source("worker.js");
+  assert.match(worker, /tradeAlerts: \(\) => tradeAlerts, alertMemory/);
+  assert.match(worker, /cmd\.action === "start"\) tradeAlerts = cmd\.tradeAlerts !== false/);
+});
+
+test("the worker process remembers announced alerts across Pause and Start, and the options command switches them off live", async t => {
+  const f = await fixture(t); kutzGoldIn(f.game); kutzGoldPricesIn(f.game);
+  const key = "worker-alert-key-0123456789";
+  let alerts = [alertOf("target", 3820, "Alert A")], hold = 0, plans = 0;
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    if (req.headers.authorization !== "Bearer " + key) { res.writeHead(401); res.end("{}"); return; }
+    if (req.url === "/api/wow/identity") { res.end('{"ok":true,"username":"test-user"}'); return; }
+    if (req.url === "/api/wow/gold-plan") {
+      plans++;
+      const answer = JSON.stringify({ ok: true, plan: null, prices: PRICE_LIST, alerts });
+      if (hold) await delay(hold);
+      res.end(answer); return;
+    }
+    res.end('{"ok":true}');
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const child = spawn(process.execPath, [path.join(__dirname, "worker.js")], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const lines = [], messages = [];
+  require("readline").createInterface({ input: child.stdout }).on("line", line => { lines.push(line); messages.push(JSON.parse(line)); });
+  let stderr = ""; child.stderr.on("data", c => { stderr += c; });
+  const send = cmd => child.stdin.write(JSON.stringify(cmd) + "\n");
+  const start = (requestId, extra = {}) => send({ action: "start", requestId, base, key, game: f.game, dataDirectory: f.root, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false, ...extra });
+  const pause = async requestId => { send({ action: "pause", requestId }); await until(() => messages.some(m => m.requestId === requestId && m.state === "paused")); };
+  const notices = () => messages.filter(m => m.event === "alerts");
+  start(1);
+  await until(() => notices().length === 1);
+  assert.deepEqual(notices()[0], { event: "alerts", title: "Alert A", text: "Alert A: made-up text.", count: 1, requestId: 1 });
+  await pause(2);
+  start(3); await until(() => plans === 2); await delay(150);
+  assert.equal(notices().length, 1, "announced again after Pause and Start");
+  alerts = [alertOf("target", 3820, "Alert A"), alertOf("buy", 2589, "Alert B")];
+  await pause(4); start(5);
+  await until(() => notices().length === 2);
+  assert.deepEqual(notices()[1], { event: "alerts", title: "Alert B", text: "Alert B: made-up text.", count: 1, requestId: 5 });
+  // Switched off while a check is going: honoured at once, without a restart.
+  alerts = [alertOf("sell", 7, "Alert C")]; hold = 400;
+  await pause(6); start(7);
+  await until(() => plans === 4);
+  send({ action: "options", tradeAlerts: false });
+  await delay(700);
+  assert.equal(notices().length, 2, "announced while switched off");
+  assert.equal(messages.some(m => m.state === "attention"), false, "the options command was refused: " + JSON.stringify(messages));
+  // Off at start: nothing. On again: the alert that was not announced comes now.
+  hold = 0;
+  await pause(8); start(9, { tradeAlerts: false }); await until(() => plans === 5); await delay(150);
+  assert.equal(notices().length, 2);
+  await pause(10); start(11, { tradeAlerts: true });
+  await until(() => notices().length === 3);
+  assert.equal(notices()[2].title, "Alert C");
+  await pause(12);
+  for (const line of lines) assert.equal(line.includes(key), false, "the key on the worker's output");
+  const exited = once(child, "exit"); child.stdin.end(); const [code] = await exited;
+  assert.equal(code, 0, stderr);
+  assert.equal(stderr.includes(key), false);
+});
+
 test("Companion version stays consistent across session.js, package.json, package-lock.json and docs", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "tools", "windows", "package.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "tools", "windows", "package-lock.json"), "utf8"));

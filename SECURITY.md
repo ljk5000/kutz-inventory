@@ -4,6 +4,6 @@ Please report suspected vulnerabilities privately using [GitHub's “Report a vu
 
 Include the affected version/tag, component, impact and minimal reproduction using synthetic data. Do not include upload keys, passwords, real SavedVariables, account paths or private exports in a public issue. Share any necessary sensitive evidence only in the private advisory.
 
-Security fixes target the current source and future releases; older builds are not promised backports. The Windows executables are currently unsigned. Checksums and any available build attestations verify integrity/origin, not absence of vulnerabilities. See the [Companion guide](companion/README.md) for storage, network behavior, verification and credential removal.
+Security fixes target the current source and future releases; older builds are not promised backports. The Windows executables are currently unsigned. Checksums and any available build attestations verify integrity/origin, not absence of vulnerabilities. Under the game folder the Companion writes only KutzGold's `Plan.lua` and `Prices.lua`, rebuilt from checked values and never through a link or junction. See the [Companion guide](companion/README.md) for storage, network behavior, verification and credential removal.
 
 If a key may have leaked, revoke it on the receiving service and generate another. Removing a local credential does not revoke the key or erase server data. No response deadline or guaranteed security review is offered.

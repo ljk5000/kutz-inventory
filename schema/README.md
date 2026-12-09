@@ -704,6 +704,42 @@ KutzGoldPlan = { v = 1, at = 1796800000, pricesAt = 1796799000, region = "us", r
 
 With no plan the file is the header line and `KutzGoldPlan = nil`, written only over a plan. Strings are double-quoted with `\` written as `\\` and `"` as `\"`, nothing else escaped and long brackets never used; numbers are written as decimal integers. A file whose content after the header comment matches the new content is not rewritten.
 
+### Item prices and trade alerts
+
+Companion 0.15.0 and later read two more optional keys of the same answer: `{ "ok": true, "plan": ..., "prices": { ... }, "alerts": [ ... ] }`. Version 1 of both is frozen. `prices` is written into `<game>/Interface/AddOns/KutzGold_Prices/Prices.lua`, only when `KutzGold_Prices.toc` in that folder is a regular file, with the same path, link and temporary-file rules as `Plan.lua`. `tools/gold_plan_writer.js` holds the checks. The plan and the prices are handled separately: one failing never stops the other.
+
+`prices`:
+
+| Key | Required | Check |
+| --- | --- | --- |
+| `v` | yes | exactly `1` |
+| `at` | yes | integer 1–4,000,000,000 (Unix seconds) |
+| `pricesAt` | no | integer 1–4,000,000,000 |
+| `region`, `ruleset`, `house` | yes | `^[a-z0-9_-]{1,20}$` |
+| `rows` | yes | list of `[id, normal, under, day10, target]` |
+
+Each row is a list of exactly five integers: `id` 1–2³¹−1, `normal` 1–10¹¹, `under` 0–10¹¹, `day10` −1–10,000,000, `target` 0–10¹¹ (prices in copper per unit). A row that fails is dropped; of a repeated `id` the first is kept; the first 1500 valid rows are kept and written in ascending `id` order. The site should send at most 1500 rows, ascending, each `id` once. A failing top-level key (or `rows` that is not a list) makes the prices invalid: nothing is written and the old file stays. `prices` missing or `null` means no prices: the empty form is written, only over a price list.
+
+`alerts`: a list of at most 10 objects `{ "k": "<kind>:<id>", "id", "title", "text" }`. `k` matches `^(target|buy|sell):[0-9]{1,10}$` and its number equals `id` (1–2³¹−1); `title` is 1–60 and `text` 1–200 UTF-8 bytes after U+0000–U+001F, U+007F, U+2028 and U+2029 become spaces and a lone surrogate U+FFFD (longer strings are cut at a whole character; a string empty after that drops the alert). A failing alert is dropped, of a repeated `k` the first is kept, only the first 10 are kept, and anything but a list means none. Alerts are written into the file only with valid prices. The Companion also shows alerts it has not announced in the last 12 hours (by `k`, remembered in memory only) as one Windows notification.
+
+The file, UTF-8 without a byte order mark, `\n` line ends, `pricesAt` only when known, `p = { },` and `alerts = { },` when empty:
+
+```lua
+-- KutzGold prices, written by KutzUploader 0.15.0. Replaced every few minutes: do not edit.
+KutzGoldPrices = {
+  v = 1, at = 1796800000, pricesAt = 1796799000, region = "us", ruleset = "pve", house = "alliance",
+  p = {
+    [2589] = "120 96 1400 0",
+    [3820] = "1890 1500 40 1250",
+  },
+  alerts = {
+    { k = "target:3820", id = 3820, title = "Stranglekelp under target", text = "..." },
+  },
+}
+```
+
+Each `p` value is `"normal under day10 target"`. With no prices the file is the header line and `KutzGoldPrices = nil`. Strings follow the plan's rules. The file is not rewritten when its content after the header equals the new content with the file's own `at`, unless that `at` is more than 6 hours (21,600 s) older than the new one.
+
 ## Versioning and consumers
 
 Versions live in `SCHEMA_VERSION`, `SCHEMA_VERSION_3` and `AUCTION_SCHEMA_VERSION` in `tools/convert.js`. Keep schema/output changes together. Description-only cleanup that does not change the contract need not create a new output version; a compatibility-rule correction should use a patch.
