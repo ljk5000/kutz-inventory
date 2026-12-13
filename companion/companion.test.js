@@ -143,6 +143,27 @@ test("auction scans go to /api/wow/auctions once per scan; a retry does not re-u
   await session.stop();
 });
 
+test("a retry of the same save reuses its export instead of parsing the saved files again; a new save is exported", async t => {
+  const f = await fixture(t);
+  const sent = []; let attempts = 0;
+  const session = await createSession({ ...f, base: "https://cr0m.com", key: "k", interval: 20, sendAuctions: false, sendQuestCache: false, sendGoldLedger: false, writeGoldPlan: false, report: () => {},
+    upload: async (_b, _k, data) => {
+      if (++attempts === 1) {
+        fs.writeFileSync(f.output, "not exported again");   // exportAll would overwrite this
+        throw Object.assign(new Error("HTTP 503"), { status: 503, retryable: true });
+      }
+      sent.push(data); return { ok: true };
+    } });
+  t.after(() => session.stop());
+  await until(() => sent.length === 1);
+  assert.equal(attempts, 2); assert.equal(sent[0].characters[0].name, "Original");
+  assert.equal(fs.readFileSync(f.output, "utf8"), "not exported again", "the retry parsed the unchanged saved files again");
+  f.write("Changed");
+  await until(() => sent.length === 2);
+  assert.equal(sent[1].characters[0].name, "Changed");
+  assert.match(fs.readFileSync(f.output, "utf8"), /Changed/);
+  await session.stop();
+});
 test("auctions over HTTP: gzip to /api/wow/auctions, Retry-After on 429, and 200 with accepted 0 is an acknowledgement", async t => {
   const key = "kutz_test"; let calls = 0, got;
   const server = http.createServer(async (req, res) => {
