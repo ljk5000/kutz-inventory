@@ -34,7 +34,7 @@ local function fresh(env)
   G.C_AddOns = { GetAddOnMetadata = function() return "1.3.0" end }
   G.C_Item = { GetItemInfo = function(id) local v = env.sell and env.sell[id]; if v then return "Item " .. id, nil, nil, nil, nil, nil, nil, nil, nil, nil, v end return nil end, RequestLoadItemDataByID = function(id) env.requested = env.requested or {}; env.requested[id] = true end,
                 GetItemNameByID = function(id) return env.cache and env.cache[id] end,
-                GetItemInfoInstant = function(id) if id == 9999 then return id, "Armor", "Plate", "INVTYPE_HEAD", 0, 4, 4 end return id, "Trade Goods", "Herb", "", 0, 7, 9 end }
+                GetItemInfoInstant = function(id) env.instant = env.instant or {}; env.instant[id] = (env.instant[id] or 0) + 1; if id == 9999 then return id, "Armor", "Plate", "INVTYPE_HEAD", 0, 4, 4 end return id, "Trade Goods", "Herb", "", 0, 7, 9 end }
   local queries = {}
   G.C_AuctionHouse = {
     SendSearchQuery = function(key) queries[#queries + 1] = key.itemID end,
@@ -209,13 +209,16 @@ end
 do
   local key = REALM .. "|alliance"
   local db = recipeDB({ a = char(REALM, "Alliance", { 100 }) })
-  local h = fresh({ db = db, realm = REALM, player = "Alliance", npc = "Alliance", listings = {},
+  local env = { db = db, realm = REALM, player = "Alliance", npc = "Alliance", listings = {},
     replicate = { { 100, 3, 100 }, { 100, 3, 100 }, { 100, 1, 50 }, { 100, 2, 0 },
       { 9999, 1, 500, "|Hitem:9999:0:0:0:0:0:-10|h[Helm]|h" },
-      { 9999, 1, 800, "|Hitem:9999:0:0:0:0:0:-20|h[Helm]|h" } } })
+      { 9999, 1, 800, "|Hitem:9999:0:0:0:0:0:-20|h[Helm]|h" } } }
+  local h = fresh(env)
   h.event("AUCTION_HOUSE_SHOW"); h.ns.StartAH(false, true); h.event("REPLICATE_ITEM_LIST_UPDATE")
   for _ = 1, 40 do if h.running() then h.tick(0.1) end end
   local ah = db.prices.ah[key]
+  assert(env.instant[100] == 2 and env.instant[9999] == 2,
+    "item class asked once while reading the download and once when saving, not once per listing: " .. tostring(env.instant[100]))
   assert(ah[100].p[1] == 34, "rational unit prices round up, exact buyout is retained separately")
   local lots = ah[100].supply.lots
   assert(ah[100].supply.complete and #lots == 2, "all stack groups must survive")

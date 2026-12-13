@@ -381,7 +381,11 @@ local function FullStep()
             f.supply, f.lotKeys = f.supply or {}, f.lotKeys or {}
             local supply = f.supply[id] or { lots = {}, complete = true }
             f.supply[id], f.lotKeys[id] = supply, f.lotKeys[id] or {}
-            local c = ItemClass(id)
+            -- class asked once per item, not once per listing (an item can have thousands); false = no answer
+            f.class = f.class or {}
+            local c = f.class[id]
+            if c == nil then c = ItemClass(id) or false; f.class[id] = c end
+            if c == false then c = nil end
             local variant = ""
             if c == 2 or c == 4 then
                 local link = Plain(Try(AH.GetReplicateItemLink, i))
