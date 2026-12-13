@@ -220,11 +220,31 @@ do
   assert(env.instant[100] == 2 and env.instant[9999] == 2,
     "item class asked once while reading the download and once when saving, not once per listing: " .. tostring(env.instant[100]))
   assert(ah[100].p[1] == 34, "rational unit prices round up, exact buyout is retained separately")
-  local lots = ah[100].supply.lots
+  -- saved as one string per item, not a table per stack (tools/convert.js turns it back into lists)
+  assert(type(ah[100].supply.lots) == "string" and type(ah[9999].supply.lots) == "string", "lots are saved as one string per item")
+  assert(ah[100].supply.lots == "100,3,2,;50,1,1,", "material lots text: " .. tostring(ah[100].supply.lots))
+  assert(ah[9999].supply.lots == "500,1,1,item:9999:0:0:0:0:0:-10;800,1,1,item:9999:0:0:0:0:0:-20", "gear lots text: " .. tostring(ah[9999].supply.lots))
+  local function split(text)
+    local lots = {}
+    for lot in string.gmatch(text, "[^;]+") do
+      local b, c, n, v = string.match(lot, "^(%d+),(%d+),(%d+),(.*)$")
+      lots[#lots + 1] = { tonumber(b), tonumber(c), tonumber(n), v }
+    end
+    return lots
+  end
+  local lots = split(ah[100].supply.lots)
   assert(ah[100].supply.complete and #lots == 2, "all stack groups must survive")
   assert(lots[1][1] == 100 and lots[1][2] == 3 and lots[1][3] == 2, "identical stacks aggregate without rounding")
   assert(ah[100].n == 3, "bid-only listings aren't purchasable supply")
-  assert(ah[9999].supply.lots[1][4] ~= ah[9999].supply.lots[2][4], "gear variants must stay distinct")
+  local gear = split(ah[9999].supply.lots)
+  assert(gear[1][4] ~= gear[2][4], "gear variants must stay distinct")
+  -- a buyout past 2^31 copper (214,748 gold) is written whole, not as a wrapped integer or in e-notation
+  local big = recipeDB({ a = char(REALM, "Alliance", { 100 }) })
+  local h2 = fresh({ db = big, realm = REALM, player = "Alliance", npc = "Alliance", listings = {},
+    replicate = { { 100, 1, 98765432101 } } })
+  h2.event("AUCTION_HOUSE_SHOW"); h2.ns.StartAH(false, true); h2.event("REPLICATE_ITEM_LIST_UPDATE")
+  for _ = 1, 40 do if h2.running() then h2.tick(0.1) end end
+  assert(big.prices.ah[key][100].supply.lots == "98765432101,1,1,", "big buyout: " .. tostring(big.prices.ah[key][100].supply.lots))
 end
 -- 9) malformed raw rows never certify a full download or replace a previously good house
 do
