@@ -10,6 +10,8 @@
 --                    e = the equip slot token for gear (INVTYPE_HEAD, ...), and name = the item's name from the
 --                    whole-AH download (its first field; never the seller) or, if the game had not cached it, from
 --   names[itemID]  = item names learned so far (account-wide), filled in after each whole-AH read.
+--   ah[house][itemID].supply = { complete, lots = "buyout,count,stacks,variant;..." } after a whole-AH read: every
+--                    buyout stack (see LotsText). Older saves have lots = { { buyout, count, stacks, variant }, ... }.
 --   scans[house]   = { startedAt, finishedAt, method = "full"|"search"|"legacy", complete, queued, answered,
 --                      houseSource = "npc"|"zone"|"player", addonVersion, region,
 --                      scope = "all"|"crafting", rows = listings in the whole-AH download }   the last scan of that house
@@ -354,6 +356,15 @@ local function ReplicateRow(i)
     return count, buyout, itemID, name
 end
 
+-- The stacks of one item as one string, "buyout,count,stacks,variant;..." in the order first seen (a variant is "",
+-- "unknown" or "item:<digits : ->", so it never holds "," or ";"). A table per stack made the saved file about
+-- 6 MB and 140,000 tables bigger, read at every login and written at every logout. tools/convert.js reads both shapes.
+local function LotsText(lots)
+    local parts = {}
+    for k, lot in ipairs(lots) do parts[k] = string.format("%.0f,%.0f,%.0f,%s", lot[1], lot[2], lot[3], lot[4]) end
+    return table.concat(parts, ";")
+end
+
 local function FullStep()
     local f = scan.full
     if not f.total then
@@ -411,8 +422,9 @@ local function FullStep()
     f.i = stop
     if f.i < f.total then return end
     scan.badRows = f.bad or 0
-    if scan.badRows > 0 and f.supply then
-        for _, supply in pairs(f.supply) do supply.complete = false end
+    for _, supply in pairs(f.supply or {}) do
+        if scan.badRows > 0 then supply.complete = false end
+        if type(supply.lots) == "table" then supply.lots = LotsText(supply.lots) end
     end
     if f.all then
         -- the whole AH, every item: this replaces the house's prices (an item not in it is not listed now).

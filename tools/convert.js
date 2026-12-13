@@ -271,6 +271,16 @@ function mergePrices(dbs) {
 // an item name as plain text (1-120 characters, no WoW colour / link codes or control characters), else null
 const plainName = (v) => (typeof v === "string" && v.trim().length >= 1 && v.trim().length <= 120 && !/[|\x00-\x1f]/.test(v) ? v.trim() : null);
 
+// An item's buyout stacks as [buyout, count, stacks, variant] lists. The addon saves them as one string,
+// "buyout,count,stacks,variant;..." (a variant never holds "," or ";"); saves before that hold a table per stack.
+// Both give the same lists, so the auction-scan document does not depend on which addon version wrote the file.
+const supplyLots = (lots) => (typeof lots === "string"
+  ? lots.split(";").filter((lot) => lot !== "").map((lot) => {
+    const f = lot.split(",");
+    return [Number(f[0]), Number(f[1]), Number(f[2]), f.slice(3).join(",")];
+  })
+  : asList(lots).map((lot) => asList(lot)));
+
 // One auction-scan document per house that has a scan record: the items read by that scan (t within it).
 // No character name, GUID or account is in it.
 function auctionScans(book) {
@@ -295,7 +305,7 @@ function auctionScans(book) {
       if (s.method === "legacy" && p.length === 0) continue;
       items[id] = { p, q, n: Math.max(0, Math.round(Number(r.n) || 0)), t: iso(t),
                     ...(r.supply ? { supply: { complete: r.supply.complete === true && s.complete === true,
-                      lots: asList(r.supply.lots).map(lot => asList(lot)) } } : {}),
+                      lots: supplyLots(r.supply.lots) } } : {}),
                     ...(Number.isInteger(r.c) && r.c >= 0 ? { c: r.c } : {}), ...(Number.isInteger(r.s) && r.s >= 0 ? { s: r.s } : {}), ...(plainName(r.name) ? { name: plainName(r.name) } : {}),
                     ...(typeof r.e === "string" && /^INVTYPE_[A-Z0-9_]+$/.test(r.e) && r.e !== "INVTYPE_NON_EQUIP_IGNORE" ? { e: r.e } : {}) };
     }

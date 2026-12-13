@@ -131,6 +131,31 @@ for (const ex of fs.readdirSync(path.join(__dirname, "..", "schema", "examples")
     const wp = validateAuctionScan(whole);
     if (wp.length) fail("whole-AH scan does not match the schema: " + wp.join("; "));
 }
+// supply lots saved as one string per item give the same auction-scan document, byte for byte, as the older table
+// per stack, read from the saved file's own text
+{
+    const saved = (lots9999, lots2589) => `KutzInventoryDB = { ["chars"] = {}, ["prices"] = { ["vendor"] = {}, ["sell"] = {},
+      ["ah"] = { ["R|horde"] = {
+        [2589] = { ["p"] = { 18, 20 }, ["q"] = { 40, 5 }, ["n"] = 3, ["t"] = 20, ["c"] = 7, ["s"] = 5, ["supply"] = { ["complete"] = true, ["lots"] = ${lots2589} } },
+        [9999] = { ["p"] = { 500 }, ["q"] = { 1 }, ["n"] = 2, ["t"] = 20, ["c"] = 4, ["s"] = 4, ["supply"] = { ["complete"] = true, ["lots"] = ${lots9999} } },
+        [7913] = { ["p"] = { 9 }, ["q"] = { 1 }, ["n"] = 1, ["t"] = 20, ["supply"] = { ["complete"] = true, ["lots"] = ${lots2589 === "{}" ? "{}" : '""'} } },
+      } },
+      ["scans"] = { ["R|horde"] = { ["startedAt"] = 19, ["finishedAt"] = 21, ["method"] = "full", ["complete"] = true, ["queued"] = 3,
+        ["answered"] = 3, ["houseSource"] = "npc", ["scope"] = "all", ["rows"] = 6, ["addonVersion"] = "1.24.0", ["region"] = 1 } } } }`;
+    const { convertSavedVariables } = require("./convert");
+    const tables = convertSavedVariables([saved(
+        `{ { 500, 1, 1, "item:9999:0:0:0:0:0:-10" }, { 800, 1, 1, "unknown" } }`,
+        `{ { 720, 40, 1, "" }, { 98765432101, 5, 2, "" } }`)], null).auctions;
+    const text = convertSavedVariables([saved(
+        `"500,1,1,item:9999:0:0:0:0:0:-10;800,1,1,unknown"`,
+        `"720,40,1,;98765432101,5,2,"`)], null).auctions;
+    const empty = convertSavedVariables([saved(`{}`, `{}`)], null).auctions;
+    if (JSON.stringify(tables) !== JSON.stringify(text)) fail("supply lots as text must export exactly as the old tables:\n  " + JSON.stringify(tables) + "\n  " + JSON.stringify(text));
+    if (JSON.stringify(text[0].items["2589"].supply) !== JSON.stringify({complete: true, lots: [[720,40,1,""],[98765432101,5,2,""]]})) fail("supply lots text: " + JSON.stringify(text[0].items["2589"].supply));
+    if (JSON.stringify(text[0].items["7913"].supply) !== JSON.stringify({complete: true, lots: []}) || JSON.stringify(empty[0].items["7913"].supply) !== JSON.stringify({complete: true, lots: []})) fail("an empty lots text or table must export as no lots");
+    const tp = validateAuctionScan(text[0]);
+    if (tp.length) fail("supply lots from text do not match the schema: " + tp.join("; "));
+}
 // the legacy rule: no method, empty readings left out
 {
     const legacyAll = require("./inventory_export").buildAll([{ chars: {}, prices: { vendor: {}, sell: {}, ah: { "R|alliance": { 1: { p: { 1: 5 }, q: { 1: 2 }, n: 1, t: 10 }, 2: { p: {}, q: {}, n: 0, t: 11 } } },
