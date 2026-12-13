@@ -3619,7 +3619,24 @@ assert(printed[#printed]:find("on"), "status")
 assert(not KutzInventoryDB.lastError and not KutzInventoryObsDB.lastError, tostring(KutzInventoryDB.lastError))
 say("OK   /kinv track goes through the addon's slash command with every .toc file loaded")
 `;
-for (const chunk of [code, slash(toc), slash(toc, true), slash(toc.filter((f) => f !== "Observations.lua"))]) {
+// Size counts a whole number's digits without tostring: the count must be what WoW's Lua 5.1 tostring ("%.14g") gives.
+const sizeFrom = source.indexOf("local function Digits"), sizeTo = source.indexOf("local function Prune");
+if (sizeFrom < 0 || sizeTo < sizeFrom) throw new Error("Could not find Digits / Size in Observations.lua");
+const sizeCheck = source.slice(sizeFrom, sizeTo) + `
+local vals = { 0, 0.5, 1.25, 3.14159, 1e14, 1e14 + 1, 1e300, 2147483647, 2147483648, 1700000000, 99999999999999 }
+for k = 0, 13 do vals[#vals + 1] = 10 ^ k; vals[#vals + 1] = 10 ^ k - 1; vals[#vals + 1] = 10 ^ k + 1 end
+for i = 1, #vals do vals[#vals + 1] = -vals[i] end
+for _, v in ipairs(vals) do
+  -- only the whole numbers counted without tostring: this Lua (5.3) prints 0.0, 2.5e300 and the like unlike 5.1
+  if v % 1 == 0 and math.abs(v) >= 1 and math.abs(v) < 1e14 then
+    local want = #string.format("%.14g", v)
+    assert(Size(v) == want, "Size(" .. string.format("%.14g", v) .. ") = " .. Size(v) .. ", tostring gives " .. want)
+  end
+end
+assert(Size({ t = 1700000000, n = -12.0, x = 2.5 }) == 2 + (10 + 5) + (3 + 5) + (3 + 5), "Size of an event")
+print("OK   event sizes count whole numbers' digits exactly as tostring does")
+`;
+for (const chunk of [code, slash(toc), slash(toc, true), slash(toc.filter((f) => f !== "Observations.lua")), sizeCheck]) {
     const L = lauxlib.luaL_newstate(); lualib.luaL_openlibs(L);
     if (lauxlib.luaL_dostring(L, to_luastring(chunk)) !== 0) {
         console.error("FAIL " + to_jsstring(lua.lua_tostring(L, -1))); process.exit(1);

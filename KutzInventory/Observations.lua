@@ -182,10 +182,22 @@ end
 ---------------------------------------------------------------------------
 local bytes = 0                                 -- the events' approximate JSON size, kept as they are added
 
+-- A whole number below 1e14 prints as its plain digits ("%.14g"), so its length is counted without making a string:
+-- the same answer as #tostring(v), with less garbage when every event is sized at load and on each prune.
+local function Digits(v)
+    local n, x = 1, 1e1                         -- 1e1, not 10: the offline checks' Lua has 32-bit integers that wrap
+    while v >= x do n, x = n + 1, x * 1e1 end
+    return n
+end
+
 local function Size(v)
     local t = type(v)
     if t == "string" then return #v + 2 end
-    if t == "number" then return #tostring(v) end
+    if t == "number" then
+        if v >= 1 and v < 1e14 and v % 1 == 0 then return Digits(v) end
+        if v <= -1 and v > -1e14 and v % 1 == 0 then return Digits(-v) + 1 end
+        return #tostring(v)
+    end
     if t == "boolean" then return 5 end
     if t ~= "table" then return 4 end
     local n = 2
