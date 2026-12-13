@@ -84,6 +84,9 @@ async function createSession({ game, output, base, key, username = "", companion
   });
   const startPlan = () => { if (writeGoldPlan && !stopped) goldPlan.start(game); };
   let replay = true, deliveredFor = "";
+  // The export of a run that failed ({ sig, all }): its retry reuses it while the saved files are unchanged instead of
+  // parsing them again. Dropped when a run succeeds, so an idle session does not keep it in memory.
+  let lastExport = null;
   const fileSignature = files => files.map(f => { const s = fs.statSync(f); return `${f}:${s.mtimeMs}:${s.size}`; }).join("|");
   const watchSignature = () => {
     const inv = fileSignature(savedFiles(game));
@@ -99,7 +102,8 @@ async function createSession({ game, output, base, key, username = "", companion
     const files = savedFiles(game);
     if (!files.length) { notify({ state: "watching", message: "Waiting for your first game save. Enable Inventory, then /reload." }); startPlan(); return; }
     const sig = fileSignature(files);
-    const all = exportAll(files, output);
+    const all = lastExport && lastExport.sig === sig ? lastExport.all : exportAll(files, output);
+    lastExport = { sig, all };
     // A retry after a failed auction upload does not upload the same inventory again.
     if (sendInventory && sig !== deliveredFor) {
       try {
@@ -138,6 +142,7 @@ async function createSession({ game, output, base, key, username = "", companion
         .then(sent => { if (sent.refused) goldLedgerTaken = false; }, () => {})
         .then(() => { goldActive = null; });
     }
+    lastExport = null;
     startPlan();   // the first run starts it; later runs find it started
   }
   const clearResume = () => { if (resumeTimer) clearTimeout(resumeTimer); resumeTimer = null; };
