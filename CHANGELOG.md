@@ -1,5 +1,12 @@
 # Release notes
 
+## Companion 0.16.0
+
+- **Writes craft rows into KutzGold's `Plan.lua`.** When `GET /api/wow/gold-plan` includes optional `plan.craft` rows (both `craft` and `vendor-craft`, with `id`, `recipe`, `name`, `kind`, `qty`, `makes`, `castMs`, `sell`, `label`, `days`, `why`, and `mats` with `qty`, `per`, `max`, `vendor`, `vendorPrice`), `tools/gold_plan_writer.js` validates every field against strict integer/string/boolean bounds and writes `craft = { ... }` into `Interface/AddOns/KutzGold_Core/Plan.lua`. Plans without craft rows keep the exact `0.15.0` shape.
+- **Smoother upload retries.** A busy upload is retried when the server asks, without re-reading the saved files on retry.
+- **Bundled KutzInventory 1.24.0 performance improvements.** Whole-AH scans look up each item's class once instead of per listing, AH stacks save as compact strings instead of per-stack tables, and drop tracking allocates less garbage at load and when hitting its cap.
+- Bundles KutzInventory 1.24.0 and sends inventory export 3.17.0, as 0.15.0.
+
 ## Companion 0.15.0
 
 - **Writes item prices into KutzGold.** The `GET /api/wow/gold-plan` answer can now carry `prices` and `alerts` ([contract](schema/README.md#item-prices-and-trade-alerts)). With the KutzGold prices addon installed (`<game>/Interface/AddOns/KutzGold_Prices/KutzGold_Prices.toc` is a file), the Companion writes them into `Interface/AddOns/KutzGold_Prices/Prices.lua` for the game's tooltips. `Plan.lua` and `Prices.lua` are the only two files the Companion writes under the game folder; nothing else there is written, created or deleted.
