@@ -79,7 +79,8 @@ function text(v) {
   }
   return out;
 }
-const ID = [1, 2 ** 31 - 1], PRICE = [1, 1e11], QTY = [1, 100000], DAYS = [0, 365], LABEL = [1, 3], TIME = [1, 4e9];
+const ID = [1, 2 ** 31 - 1], PRICE = [1, 1e11], QTY = [1, 100000], DAYS = [0, 365], LABEL = [1, 3], TIME = [1, 4e9], CAST_MS = [1, 600000];
+const MAX_MATS = 20;
 
 // Each row field: [name, check, required]. The order here is the order written.
 const BUY_FIELDS = [
@@ -100,6 +101,40 @@ const POST_FIELDS = [
   ["hours", (v) => (v === 2 || v === 8 || v === 24 ? v : undefined), false],
   ["why", text, false],
 ];
+const CRAFT_MAT_FIELDS = [
+  ["id", (v) => int(v, ...ID), true],
+  ["name", text, false],
+  ["qty", (v) => int(v, ...QTY), true],
+  ["per", (v) => int(v, ...QTY), false],
+  ["max", (v) => int(v, ...PRICE), false],
+  ["vendor", (v) => (v === true ? true : undefined), false],
+  ["vendorPrice", (v) => int(v, ...PRICE), false],
+];
+const CRAFT_FIELDS = [
+  ["id", (v) => int(v, ...ID), true],
+  ["recipe", (v) => int(v, ...ID), true],
+  ["name", text, false],
+  ["kind", (v) => (v === "craft" || v === "vendor-craft" ? v : undefined), true],
+  ["qty", (v) => int(v, ...QTY), true],
+  ["makes", (v) => int(v, ...QTY), false],
+  ["castMs", (v) => int(v, ...CAST_MS), false],
+  ["sell", (v) => int(v, ...PRICE), true],
+  ["label", (v) => int(v, ...LABEL), false],
+  ["days", (v) => int(v, ...DAYS), false],
+  ["why", text, false],
+];
+function craftRow(raw) {
+  const base = row(raw, CRAFT_FIELDS);
+  if (!base || !Array.isArray(raw.mats)) return null;
+  const mats = [];
+  for (let i = 0; i < raw.mats.length && mats.length < MAX_MATS; i++) {
+    const m = row(raw.mats[i], CRAFT_MAT_FIELDS);
+    if (m) mats.push(m);
+  }
+  if (mats.length === 0) return null;
+  base.mats = mats;
+  return base;
+}
 function row(raw, fields) {
   if (!isObject(raw)) return null;
   const out = {};
@@ -139,6 +174,15 @@ function validatePlan(raw) {
     const list = Object.hasOwn(raw, name) ? raw[name] : [];
     if (!Array.isArray(list)) return { ok: false, reason: "the plan's " + name + " is not a list" };
     plan[name] = rows(list, fields);
+  }
+  if (Object.hasOwn(raw, "craft") && raw.craft !== undefined) {
+    if (!Array.isArray(raw.craft)) return { ok: false, reason: "the plan's craft is not a list" };
+    const crafts = [];
+    for (let i = 0; i < raw.craft.length && crafts.length < MAX_ROWS; i++) {
+      const c = craftRow(raw.craft[i]);
+      if (c) crafts.push(c);
+    }
+    if (crafts.length > 0) plan.craft = crafts;
   }
   return { ok: true, plan };
 }
@@ -257,6 +301,7 @@ function validateExtras(answer) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Only called with values that passed the check above; throws on anything else so a bug can never write raw input.
 function luaValue(v) {
+  if (typeof v === "boolean") return v ? "true" : "false";
   if (typeof v === "number") {
     if (!Number.isSafeInteger(v)) throw new Error("not a safe integer");
     return String(v);
@@ -269,14 +314,23 @@ function luaValue(v) {
 }
 const fieldsLua = (obj, names) => names.filter((n) => obj[n] !== undefined).map((n) => `${n} = ${luaValue(obj[n])}`).join(", ");
 const rowsLua = (list, fields) => list.map((r) => `    { ${fieldsLua(r, fields.map((f) => f[0]))} },\n`).join("");
+const craftMatNames = CRAFT_MAT_FIELDS.map((f) => f[0]);
+const craftNames = CRAFT_FIELDS.map((f) => f[0]);
+const craftRowsLua = (list) => list.map((r) => {
+  const head = fieldsLua(r, craftNames);
+  const mats = r.mats.map((m) => `{ ${fieldsLua(m, craftMatNames)} }`).join(", ");
+  return `    { ${head}, mats = { ${mats} } },\n`;
+}).join("");
 
 // The file without its header comment line.
 function planBody(plan) {
   if (plan === null) return "KutzGoldPlan = nil\n";
   const head = fieldsLua(plan, ["v", "at", "pricesAt", "region", "ruleset", "house", "risk"]);
+  const craft = plan.craft && plan.craft.length ? `  craft = {\n${craftRowsLua(plan.craft)}  },\n` : "";
   return `KutzGoldPlan = { ${head},\n`
     + `  buy = {\n${rowsLua(plan.buy, BUY_FIELDS)}  },\n`
     + `  post = {\n${rowsLua(plan.post, POST_FIELDS)}  },\n`
+    + craft
     + `}\n`;
 }
 function planHeader(version, nowMs) {
