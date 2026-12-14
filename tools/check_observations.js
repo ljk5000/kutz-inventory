@@ -2232,6 +2232,49 @@ do
   print("OK   at rest: loot lists and sources packed, sizes unchanged, a packed corpse still counts as opened")
 end
 
+-- 9d) at rest: a vendor's items and a trainer's rows as one string each at logout; sizes unchanged; the next load still
+--     knows the trainer's list (not recorded again within the week); a list that would not read back exactly stays a table
+do
+  local VENDOR, TRAINER = "Creature-0-4170-0-1234-12944-000012AAAC", "Creature-0-4170-0-1234-5146-000012AAAD"
+  local function rows()
+    return { { name = "Frostbolt", rank = "Rank 4", st = "available", lv = 20, cost = 1800, s = 7322 },
+             { name = "Blizzard", rank = "Rank 2", st = "unavailable", lv = 28, cost = 4000, s = 8427, needs = { "Blizzard", "Frost Armor" } },
+             { name = "Arcane Intellect", st = "available", lv = 0, cost = 0 } }
+  end
+  local function visit(x) x.s.units.npc = { guid = TRAINER }; x.s.reaction = 6; x.s.trainer.rows = rows()
+    x.event("TRAINER_SHOW"); x.drain(); x.drain(); x.event("TRAINER_CLOSED") end
+  local h = fresh(); h.on()
+  h.s.units.npc = { guid = VENDOR }
+  h.s.merchant = { { id = 19326, n = 1, price = 0, avail = -1, link = "|cffa335ee|Hitem:19326::::::::60:::::|h[Made-up Cloak]|h|r",
+                     cost = { { "|Hitem:17010|h[Fiery Core]|h", 1 }, { "|Hcurrency:1792|h[Honor]|h", 300 } } },
+                   { id = 4470, n = 1, price = 38, avail = 5 } }
+  h.event("MERCHANT_SHOW"); h.drain(); h.event("MERCHANT_CLOSED")
+  visit(h)
+  local d = h.db()
+  local v, t = d.events[#d.events - 1], d.events[#d.events]
+  assert(v.type == "vendor" and t.type == "trainer" and #t.rows == 3, dump(d.events))
+  local vSize, tSize = h.ns.ObsSize(v), h.ns.ObsSize(t)
+  h.event("PLAYER_LOGOUT")
+  assert(type(v.items) == "string" and type(t.rows) == "string" and v.items:find("^19326\\31") and t.rows:find("^Frostbolt\\31"),
+         "packed: " .. dump(v.items) .. " " .. dump(t.rows))
+  assert(h.ns.ObsSize(v) == vSize and h.ns.ObsSize(t) == tSize,
+         "packed sizes: " .. h.ns.ObsSize(v) .. " vs " .. vSize .. ", " .. h.ns.ObsSize(t) .. " vs " .. tSize)
+  local n = #d.events
+  local g = fresh({ db = d })
+  assert(type(v.items) == "string" and type(t.rows) == "string", "stays packed at the next load")
+  visit(g)
+  assert(#d.events == n and not d.lastError, "the trainer's list saved packed is not recorded again within the week: " .. #d.events)
+  -- odd lists stay tables: an empty cost list, a label with a separator in it
+  local odd = { on = true, agreed = true, events = {
+    { id = "x-1", t = os.time(), type = "vendor", npc = 5, items = { { id = 3, n = 1, price = 4, cost = {} } } },
+    { id = "x-2", t = os.time(), type = "trainer", npc = 6, kind = "class", rows = { { name = "A\\31B", cost = 1, st = "a" } } },
+    { id = "x-3", t = os.time(), type = "trainer", npc = 7, kind = "class", rows = { { name = "Ok", cost = 1, st = "a", needs = {} } } } } }
+  local o = fresh({ db = odd }); o.event("PLAYER_LOGOUT")
+  assert(type(odd.events[1].items) == "table" and type(odd.events[2].rows) == "table" and type(odd.events[3].rows) == "table",
+         "odd lists stay tables: " .. dump(odd.events))
+  print("OK   at rest: vendor items and trainer rows packed at logout, sizes unchanged, a packed trainer list still counts as seen")
+end
+
 -- 11) rolls: a corpse's Need / Greed list, also when another player opened it; the boss from ENCOUNTER_END; no double
 --     counting with a loot window of ours; "You won" only as a flag on the item
 do

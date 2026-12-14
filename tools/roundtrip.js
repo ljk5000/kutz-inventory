@@ -51,6 +51,20 @@ function fixture() {
    { src: { ...base.src, encounter: 1084, threshold: 2, by: "flip", via: "roll" } }, { src: {} }, { src: { ...base.src, odd: true } },
    { src: { kind: "mob", npc: 1e15 + 0.5 } }, { src: { kind: "a\u001fb", npc: 1 } }, { src: { kind: "disenchant", item: 2589 } }]
     .forEach((o, i) => obs.events.push({ ...base, id: "bench1-8" + String(i).padStart(5, "0"), t: base.t + 20 + i, ...o }));
+  // vendor items and trainer rows: the addon's full shapes pack; odd ones stay tables (4 vendor lists, 2 trainer lists)
+  const vend = obs.events.find((e) => e.type === "vendor"), train = obs.events.find((e) => e.type === "trainer");
+  [{ items: [{ id: 19326, n: 1, link: "|cffa335ee|Hitem:19326|h[Made-up Cloak]|h|r", price: 0, limited: -1,
+               cost: [{ item: 17010, n: 1 }, { currency: 1792, n: 300 }] }, { id: 4470, n: 5, price: 38, limited: 5 }] },
+   { items: [{ id: 1, n: 1, price: 2.5 }] },                                   // a fraction packs as written
+   { items: [{ id: 3, n: 1, price: 4, cost: [] }] },                           // an empty cost list is not "no cost"
+   { items: [{ id: 3, n: 1, price: 4, cost: [{ item: 1, currency: 2, n: 1 }] }] },
+   { items: [{ id: 3, n: 1, price: 4, odd: 1 }] }, { items: [] }]
+    .forEach((o, i) => obs.events.push({ ...vend, id: "bench1-7" + String(i).padStart(5, "0"), t: vend.t + 30 + i, ...o }));
+  [{ rows: [{ name: "Blizzard", rank: "Rank 2", lv: 28, skill: "Frost", skillReq: 100, cost: 4000, st: "u", needs: ["Blizzard", "Frost Armor"], s: 8427 },
+            { name: "Arcane Intellect", cost: 0, st: "a" }] },
+   { rows: [{ name: "a\u001db", cost: 1, st: "a" }] },                         // a separator inside
+   { rows: [{ name: "Ok", cost: 1, st: "a", needs: [] }] }]
+    .forEach((o, i) => obs.events.push({ ...train, id: "bench1-6" + String(i).padStart(5, "0"), t: train.t + 30 + i, ...o }));
   // learned recipes: rows that cannot say exactly what the record says stay whole
   const keys = Object.keys(db.chars).sort(), one = db.chars[keys[0]], two = db.chars[keys[1]];
   const book = Object.values(one.recipes)[0].recipes, alt = Object.values(two.recipes)[0].recipes;
@@ -109,9 +123,12 @@ function shapes(text) {
     if (!(house instanceof Map)) continue;
     for (const v of house.values()) { if (typeof v === "string") packed++; else tables++; }
   }
-  let lootPacked = 0, lootTables = 0;
+  let lootPacked = 0, lootTables = 0, listsPacked = 0, listsTables = 0;
   if (obs && obs.get("events") instanceof Map) for (const e of obs.get("events").values()) {
-    if (!(e instanceof Map) || e.get("type") !== "loot") continue;
+    if (!(e instanceof Map)) continue;
+    const list = e.get("type") === "vendor" ? e.get("items") : e.get("type") === "trainer" ? e.get("rows") : undefined;
+    if (typeof list === "string") listsPacked++; else if (list instanceof Map) listsTables++;
+    if (e.get("type") !== "loot") continue;
     for (const k of ["items", "src"]) { if (typeof e.get(k) === "string") lootPacked++; else if (e.get(k) instanceof Map) lootTables++; }
   }
   let rows = 0, whole = 0, lists = 0;
@@ -124,7 +141,7 @@ function shapes(text) {
     }
   }
   return { packedAH: packed, tableAH: tables, whoPool: obs && obs.get("whoPool") instanceof Map ? obs.get("whoPool").size : 0,
-           lootPacked, lootTables, learnedRows: rows, learnedWhole: whole, wholeLists: lists, schematics: db.get("learnedBook") instanceof Map ? db.get("learnedBook").size : 0 };
+           lootPacked, lootTables, listsPacked, listsTables, learnedRows: rows, learnedWhole: whole, wholeLists: lists, schematics: db.get("learnedBook") instanceof Map ? db.get("learnedBook").size : 0 };
 }
 
 module.exports = { fixture, roundTrip, shapes, documents, LOGOUT };
