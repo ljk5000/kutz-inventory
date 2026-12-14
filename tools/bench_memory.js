@@ -152,7 +152,11 @@ function makeFixture(opts = {}) {
       e.type = "loot";
       e.items = [];
       for (let g = 0, n = int(1, 4); g < n; g++) { const id = int(2000, 30000); e.items.push({ id, n: int(1, 5), ...(r() < 0.3 ? { link: link(id, itemName(id), 2) } : {}) }); }
-      e.src = { kind: pick(["npc", "npc", "npc", "object", "fishing"]), npc: int(100, 20000), lv: int(50, 62) };
+      // the shapes the addon writes: a corpse by GUID and how it was found, a chest, a fishing catch
+      const kind = pick(["mob", "mob", "mob", "chest", "fishing"]), id = int(100, 20000), level = int(50, 62);
+      const spawn = ((k * 2654435761) % 4294967296).toString(16).toUpperCase().padStart(10, "0");
+      e.src = kind === "mob" ? { kind, npc: id, level, guid: `Creature-0-5250-0-1-${id}-${spawn}`, via: "target" }
+        : kind === "chest" ? { kind, object: id, guid: `GameObject-0-5250-0-1-${id}-${spawn}`, via: "slot" } : { kind };
     } else if (roll < 0.85) {
       e.type = "quest"; e.act = pick(["accept", "turnin"]); e.quest = int(100, 9000); e.npc = int(100, 20000);
       if (r() < 0.4) e.text = { title: "Quest " + e.quest, details: "Bring me ".repeat(int(5, 40)) + "$N." };
@@ -344,7 +348,12 @@ function loadInGame(savedText, now) {
     if a ~= BENCH_ERRORS[1] then return a end
     if b ~= BENCH_ERRORS[2] then return b end`, "=err");
   const dump = luaRun(L, `return BENCH_DUMP()`, "=dump");
-  return { addonMs, savedMs, addonLoadedMs, loginMs, timersMs, dump, lastError };
+  // what the game writes: the logout, then the saved tables
+  t = process.hrtime.bigint();
+  luaRun(L, `emit("PLAYER_LOGOUT")`, "=logout");
+  const logoutMs = ms(t);
+  const saved = luaRun(L, `return BENCH_DUMP()`, "=saved");
+  return { addonMs, savedMs, addonLoadedMs, loginMs, timersMs, logoutMs, dump, saved, lastError };
 }
 
 // Only the load-time migrations: the addon loaded with the file, ADDON_LOADED, then \`after\` (Lua, e.g. what the
@@ -405,12 +414,18 @@ function measure(label, text, { real = false, inGame = true } = {}) {
   if (!inGame) return res;
   try {
     const g = loadInGame(text, newestTime(parsed) + 3600);
-    Object.assign(res, { addonMs: g.addonMs, savedMs: g.savedMs, addonLoadedMs: g.addonLoadedMs, loginMs: g.loginMs, timersMs: g.timersMs });
+    Object.assign(res, { addonMs: g.addonMs, savedMs: g.savedMs, addonLoadedMs: g.addonLoadedMs, loginMs: g.loginMs, timersMs: g.timersMs, logoutMs: g.logoutMs });
     res.lastError = g.lastError ? (real ? "yes (not shown)" : g.lastError) : null;
     const after = parseSavedVariables(g.dump);
     res.countsAfter = counts(after);
     res.after = estimate(after);
     res.diskBytesAfter = Buffer.byteLength(writeSavedVariables(after), "utf8");
+    // the next session: the file this one wrote at logout, loaded again (every session after the first)
+    const savedParsed = parseSavedVariables(g.saved);
+    res.diskBytesSaved = Buffer.byteLength(writeSavedVariables(savedParsed), "utf8");
+    const g2 = loadInGame(g.saved, newestTime(savedParsed) + 3600);
+    res.next = estimate(parseSavedVariables(g2.dump));
+    Object.assign(res, { nextAddonLoadedMs: g2.addonLoadedMs, nextTimersMs: g2.timersMs });
   } catch (e) {
     res.error = real ? "the addon failed to load it in the fake game" : e.message;
   }
@@ -423,11 +438,12 @@ function report(r) {
   if (r.error && !r.before) { console.log("   " + r.error); return; }
   const c = r.counts;
   console.log(`   counts      chars ${c.chars}, AH items ${c.ahItems}, learned recipe rows ${c.learnedRows}, unlearned ${c.unlearnedRows}, recipeBook ${c.recipeBook}, learnedBook ${c.learnedBook}, events ${c.events}, NPCs ${c.npcs}, item facts ${c.itemFacts}`);
-  console.log(`   disk        ${MB(r.diskBytes)}${r.diskBytesAfter ? `   -> after load and save ${MB(r.diskBytesAfter)}` : ""}`);
+  console.log(`   disk        ${MB(r.diskBytes)}${r.diskBytesAfter ? `   -> after load and save ${MB(r.diskBytesAfter)}` : ""}${r.diskBytesSaved ? `, written at logout ${MB(r.diskBytesSaved)}` : ""}`);
   console.log(`   parse       ${r.parseMs.toFixed(0)} ms (tools/convert.js)`);
   const row = (name, e) => `   ${name.padEnd(11)} ${String(e.tables).padStart(7)} tables ${MB(e.tableBytes).padStart(9)}, ${String(e.strings).padStart(6)} strings ${MB(e.stringBytes).padStart(8)}, Lua 5.1 RAM ~ ${MB(e.bytes)}`;
   console.log(row("file", r.before));
   if (r.after) console.log(row("after load", r.after));
+  if (r.next) console.log(row("next load", r.next) + "   (the file written at logout, loaded again)");
   console.log("   by part     " + "tables before -> after, MB before -> after");
   for (const cat of CATEGORIES) {
     const b = r.before.cats[cat], a = r.after ? r.after.cats[cat] : null;
@@ -436,7 +452,9 @@ function report(r) {
   }
   if (r.addonMs !== undefined) {
     console.log(`   fake game   addon files ${r.addonMs.toFixed(0)} ms, saved file ${r.savedMs.toFixed(0)} ms, ADDON_LOADED ${r.addonLoadedMs.toFixed(1)} ms, `
-      + `PLAYER_LOGIN + PLAYER_ENTERING_WORLD ${r.loginMs.toFixed(1)} ms, 30 s of timers ${r.timersMs.toFixed(1)} ms`);
+      + `PLAYER_LOGIN + PLAYER_ENTERING_WORLD ${r.loginMs.toFixed(1)} ms, 30 s of timers ${r.timersMs.toFixed(1)} ms`
+      + (r.logoutMs !== undefined ? `, PLAYER_LOGOUT ${r.logoutMs.toFixed(1)} ms` : ""));
+    if (r.nextAddonLoadedMs !== undefined) console.log(`   next load   ADDON_LOADED ${r.nextAddonLoadedMs.toFixed(1)} ms, 30 s of timers ${r.nextTimersMs.toFixed(1)} ms`);
   }
   if (r.countsAfter) console.log(`   after load  AH items ${r.countsAfter.ahItems}, events ${r.countsAfter.events}, NPCs ${r.countsAfter.npcs}, who pool ${r.countsAfter.whoPool}`);
   if (r.lastError) console.log("   lastError   " + r.lastError);

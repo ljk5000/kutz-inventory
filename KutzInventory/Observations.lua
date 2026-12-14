@@ -207,6 +207,38 @@ local function WhereSize(text)
     return n
 end
 
+-- A packed loot list or source (see pack below): the size of the tables it stands for, field by field.
+--   items = "id\31n\31won\31link\30id\31n..." (won "1" = true; an empty field was not there; "" = no items)
+--   src   = "kind\31npc\31object\31item\31guid\31level\31via\31encounter\31threshold\31by"
+local PACKED = { SEP = string.char(31), ITEM = string.char(30), ITEM_KEYS = { "id", "n", "won", "link" },
+                 SRC = { "kind", "npc", "object", "item", "guid", "level", "via", "encounter", "threshold", "by" },
+                 TEXT = { kind = true, guid = true, via = true, by = true, link = true } }
+function PACKED.Each(text, sep, fn)              -- fn(i, field) for every field of text between seps
+    local pos, i = 1, 0
+    while true do
+        local at = text:find(sep, pos, true)
+        i = i + 1
+        fn(i, text:sub(pos, (at or #text + 1) - 1))
+        if not at then return end
+        pos = at + 1
+    end
+end
+function PACKED.FieldsSize(text, keys)           -- a packed table: 2, and each present field's value and key
+    local n = 2
+    PACKED.Each(text, PACKED.SEP, function(i, f)
+        local k = keys[i]
+        if f ~= "" and k then n = n + (k == "won" and 5 or PACKED.TEXT[k] and #f + 2 or #f) + #k + 4 end
+    end)
+    return n
+end
+function PACKED.Size(k, text)                    -- nil: not a packed field
+    if not text:find(PACKED.SEP, 1, true) then return nil end
+    if k == "src" then return PACKED.FieldsSize(text, PACKED.SRC) end
+    local n = 2
+    PACKED.Each(text, PACKED.ITEM, function(_, entry) n = n + 1 + PACKED.FieldsSize(entry, PACKED.ITEM_KEYS) end)
+    return n
+end
+
 local function Size(v)
     local t = type(v)
     if t == "string" then return #v + 2 end
@@ -223,7 +255,8 @@ local function Size(v)
             local d = KutzInventoryObsDB
             x = type(d) == "table" and type(d.whoPool) == "table" and d.whoPool[x] or nil
         end
-        n = n + (k == "where" and type(x) == "string" and WhereSize(x) or Size(x)) + (type(k) == "string" and #k + 4 or 1)
+        local packed = type(x) == "string" and (k == "where" and WhereSize(x) or (k == "items" or k == "src") and PACKED.Size(k, x))
+        n = n + (packed or Size(x)) + (type(k) == "string" and #k + 4 or 1)
     end
     return n
 end
@@ -342,9 +375,10 @@ end
 -- At rest (at logout, and at load for an older save) the saved events are packed: thousands of events written by
 -- a few characters carried a who table each, and a where table each. Now
 --   KutzInventoryObsDB.whoPool = { { level, class, faction, name, surname }, ... }, each different who once,
---   event.who = its index in whoPool, event.where = "map|uiMap|itype|difficulty|x|y" ("" = none).
--- Events of this session stay tables until the logout. A who or where that would not read back exactly stays a
--- table. Size counts a packed event as the tables it stands for, so the caps do not move; tools/convert.js turns
+--   event.who = its index in whoPool, event.where = "map|uiMap|itype|difficulty|x|y" ("" = none),
+--   a loot event's items and src = one string each (PACKED, above Size); src only at the logout, as Opened reads it.
+-- Events of this session stay tables until the logout. A who, where, list or source that would not read back
+-- exactly stays a table. Size counts a packed event as the tables it stands for, so the caps do not move; tools/convert.js turns
 -- both shapes into the same export.
 ---------------------------------------------------------------------------
 local pack = { WHO = { level = "number", class = "number", faction = "string", name = "string", surname = "string" },
@@ -384,7 +418,53 @@ function pack.WhoKey(w)
     return key
 end
 
-function pack.Run(d)
+-- a loot list -> "id\31n\31won\31link\30...", or nil when it would not read back exactly
+function pack.Items(list)
+    local n, parts = 0, {}
+    for _ in pairs(list) do n = n + 1 end
+    for i = 1, n do
+        local it = list[i]
+        if type(it) ~= "table" then return nil end
+        for k in pairs(it) do if k ~= "id" and k ~= "n" and k ~= "won" and k ~= "link" then return nil end end
+        local id, num, link = pack.Text(it.id), pack.Text(it.n), it.link
+        if not id or not num or not (it.won == nil or it.won == true) then return nil end
+        if link ~= nil and (type(link) ~= "string" or link == "" or link:find("[\30\31]")) then return nil end
+        parts[i] = id .. PACKED.SEP .. num .. PACKED.SEP .. (it.won and "1" or "") .. PACKED.SEP .. (link or "")
+    end
+    return table.concat(parts, PACKED.ITEM)
+end
+
+-- a loot source -> its fields in PACKED.SRC order, or nil
+function pack.Src(s)
+    local parts, at = {}, {}
+    for i, k in ipairs(PACKED.SRC) do at[k] = i end
+    for k, x in pairs(s) do
+        local i = at[k]
+        if not i then return nil end
+        if PACKED.TEXT[k] then
+            if type(x) ~= "string" or x == "" or x:find(PACKED.SEP, 1, true) then return nil end
+            parts[i] = x
+        else
+            parts[i] = pack.Text(x)
+            if not parts[i] then return nil end
+        end
+    end
+    for i = 1, #PACKED.SRC do parts[i] = parts[i] or "" end
+    return table.concat(parts, PACKED.SEP)
+end
+
+-- a packed source -> the table (for the few readers of saved sources)
+function pack.SrcTable(text)
+    if type(text) ~= "string" then return text end
+    local s = {}
+    PACKED.Each(text, PACKED.SEP, function(i, f)
+        local k = PACKED.SRC[i]
+        if k and f ~= "" then s[k] = PACKED.TEXT[k] and f or tonumber(f) end
+    end)
+    return s
+end
+
+function pack.Run(d, logout)
     if type(d) ~= "table" or type(d.events) ~= "table" then return end
     local old, pool, index = d.whoPool, {}, {}
     for _, e in ipairs(d.events) do
@@ -398,6 +478,10 @@ function pack.Run(d)
                 e.who = i
             end
             if type(e.where) == "table" then e.where = pack.Where(e.where) or e.where end
+            if e.type == "loot" then
+                if type(e.items) == "table" then e.items = pack.Items(e.items) or e.items end
+                if logout and type(e.src) == "table" then e.src = pack.Src(e.src) or e.src end   -- at load: left as saved
+            end
         end
     end
     d.whoPool = pool[1] and pool or nil
@@ -593,8 +677,9 @@ local function Opened(key)
     if not st.opened then
         st.opened = {}
         for _, e in ipairs(DB().events) do
-            if type(e) == "table" and e.type == "loot" and type(e.src) == "table" and e.src.guid then
-                st.opened[e.src.guid .. "|" .. (e.src.via == "roll" and "roll" or tostring(e.src.kind))] = true
+            local src = type(e) == "table" and e.type == "loot" and pack.SrcTable(e.src)   -- saved ones are packed
+            if type(src) == "table" and src.guid then
+                st.opened[src.guid .. "|" .. (src.via == "roll" and "roll" or tostring(src.kind))] = true
             end
         end
     end
@@ -3585,7 +3670,7 @@ end
 
 pcall(ev.RegisterEvent, ev, "ADDON_LOADED")
 pcall(ev.RegisterEvent, ev, "PLAYER_LOGOUT")
-function handlers.PLAYER_LOGOUT() pack.Run(KutzInventoryObsDB) end   -- also while off: the saved events are packed
+function handlers.PLAYER_LOGOUT() pack.Run(KutzInventoryObsDB, true) end   -- also while off: the saved events are packed
 ev:SetScript("OnEvent", function(_, event, ...)
     local h = handlers[event]
     if not h then return end

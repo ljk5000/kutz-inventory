@@ -2208,6 +2208,30 @@ do
   print("OK   at rest: who pooled, where packed, sizes unchanged")
 end
 
+-- 9c) at rest: a loot event's items and source as one string each (the source at logout only); sizes unchanged; the
+--     next load still knows the corpse was opened
+do
+  local h = fresh(); h.on()
+  local CORPSE = "Creature-0-1-0-1-77-0000AB"
+  h.s.units.target = nil; h.loot({ item(11, 2, { CORPSE, 2 }), item(12, 1, { CORPSE, 1 }) })
+  local d = h.db()
+  local e, n = d.events[#d.events], #d.events
+  local size, items, src = h.ns.ObsSize(e), dump(e.items), dump(e.src)
+  h.event("PLAYER_LOGOUT")
+  assert(type(e.items) == "string" and type(e.src) == "string" and e.items:find("^11\\31") and e.src:find("^mob\\31"), "packed: " .. dump(e))
+  assert(h.ns.ObsSize(e) == size, "a packed loot event's size: " .. h.ns.ObsSize(e) .. " vs " .. size)
+  local g = fresh({ db = d })
+  assert(type(e.items) == "string" and type(e.src) == "string", "stays packed at the next load")
+  g.s.units.target = nil; g.loot({ item(11, 2, { CORPSE, 2 }) })
+  assert(#d.events == n and not d.lastError, "the corpse saved packed still counts as opened: " .. #d.events .. " events")
+  -- an older save's sources stay tables at load (readers of this session see them as saved); lists pack at load
+  local old = { on = true, agreed = true, events = { { id = "x-1", t = os.time(), type = "loot", src = { kind = "mob", npc = 5, guid = CORPSE },
+                                                      items = { { id = 3, n = 1 } } } } }
+  fresh({ db = old })
+  assert(type(old.events[1].src) == "table" and old.events[1].items == "3\\31" .. "1\\31\\31", "an older save at load: " .. dump(old.events[1]))
+  print("OK   at rest: loot lists and sources packed, sizes unchanged, a packed corpse still counts as opened")
+end
+
 -- 11) rolls: a corpse's Need / Greed list, also when another player opened it; the boss from ENCOUNTER_END; no double
 --     counting with a loot window of ours; "You won" only as a flag on the item
 do
