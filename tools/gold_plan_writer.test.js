@@ -29,8 +29,9 @@ const checked = (raw) => { const r = validatePlan(raw); assert.equal(r.ok, true,
 // What a written file may contain: the header line, then only the tokens this writer produces.
 // ---------------------------------------------------------------------------------------------------------------------
 const HEADER = /^-- Written by KutzUploader \d+\.\d+\.\d+ at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\. Do not edit: it is replaced\.$/;
-const NAMES = new Set(["KutzGoldPlan", "nil", "v", "at", "pricesAt", "region", "ruleset", "house", "risk", "buy", "post",
-  "id", "name", "kind", "max", "qty", "sell", "label", "days", "why", "price", "hours"]);
+const NAMES = new Set(["KutzGoldPlan", "nil", "true", "v", "at", "pricesAt", "region", "ruleset", "house", "risk", "buy", "post",
+  "craft", "id", "recipe", "name", "kind", "max", "qty", "makes", "castMs", "sell", "label", "days", "why", "price", "hours",
+  "mats", "per", "vendor", "vendorPrice"]);
 const TOKEN = /( +|\n)|([A-Za-z_][A-Za-z0-9_]*)|(=|\{|\}|,)|(0|[1-9][0-9]*)|("(?:[^"\\\u0000-\u001f\u007f\u2028\u2029\ud800-\udfff]|\\[\\"])*")/uy;
 function assertGrammar(buf) {
   assert.ok(Buffer.isBuffer(buf));
@@ -57,6 +58,7 @@ function assertGrammar(buf) {
 function luaToJs(L, idx) {
   const t = lua.lua_type(L, idx);
   if (t === lua.LUA_TNIL) return null;
+  if (t === lua.LUA_TBOOLEAN) return lua.lua_toboolean(L, idx);
   if (t === lua.LUA_TNUMBER) return lua.lua_tonumber(L, idx);
   if (t === lua.LUA_TSTRING) return lua.lua_tojsstring(L, idx);
   assert.equal(t, lua.LUA_TTABLE, "unexpected Lua type " + t);
@@ -177,6 +179,36 @@ test("validation table: the top level is refused whole, a bad row is dropped, a 
     assert.equal(validateAnswer(bad).ok, false, JSON.stringify(bad));
   }
   assert.deepEqual(validateAnswer({ ok: true, plan: GOOD(), extra: 1 }), { ok: true, plan: GOOD() });
+});
+
+test("craft rows: checked, round-tripped through Lua VM and strict grammar, bad craft/mats dropped, omitted when empty", () => {
+  const craft = {
+    id: 2315, recipe: 2167, name: "Dark Leather Boots", kind: "vendor-craft", qty: 20, makes: 1, castMs: 3000,
+    sell: 5500, label: 1, days: 0, why: "Sell to a vendor for 55s.",
+    mats: [
+      { id: 2319, name: "Medium Leather", qty: 80, per: 4, max: 95 },
+      { id: 4232, name: "Medium Hide", qty: 20, per: 1, max: 4000 },
+      { id: 2321, name: "Fine Thread", qty: 20, per: 1, vendor: true, vendorPrice: 100 },
+    ],
+  };
+  const plan = checked({
+    ...GOOD(),
+    craft: [
+      craft,
+      { id: 99, recipe: 100, kind: "craft", qty: 1, sell: 500, mats: [] },              // 0 valid mats -> dropped
+      { id: 99, recipe: 100, kind: "bogus", qty: 1, sell: 500, mats: craft.mats },      // bad kind -> dropped
+      { ...craft, id: 2316, kind: "craft", castMs: 9999999, mats: [{ id: 0, qty: 1 }, { id: 2319, qty: 4, vendor: false, extra: 1 }] },
+    ],
+  });
+  assert.equal(plan.craft.length, 2);
+  assert.deepEqual(plan.craft[0], craft);
+  assert.deepEqual(plan.craft[1].mats, [{ id: 2319, qty: 4 }]);
+  assert.equal("castMs" in plan.craft[1], false);
+  assertRoundTrip(plan);
+
+  // Non-list craft fails whole plan; empty craft list is omitted so older Plan.lua body stays identical.
+  assert.equal(validatePlan({ ...GOOD(), craft: {} }).ok, false);
+  assert.equal("craft" in checked({ ...GOOD(), craft: [] }), false);
 });
 
 test("hostile text and numbers never reach the file as anything but checked values", () => {
