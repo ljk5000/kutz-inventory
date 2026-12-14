@@ -118,13 +118,16 @@
 -- count } says where (NPC.Inside). Item facts (items), per-day kill counts (kills) and the suffix on item links: Facts.lua.
 
 local ADDON, ns = ...
+-- Grouped so the file stays well under Lua 5.1's 200 locals: K = constants, st = this session's loot and roll state;
+-- vendor, tip (npc tooltips) and roll ("You won" lines) hold their sections' state and helpers.
+local K, st, vendor, tip, roll = {}, {}, {}, {}, {}
 
-local PREFIX = "|cffd8b84aKutzInventory|r: "
-local MAX_EVENTS, MAX_AGE, MAX_BYTES = 5000, 30 * 86400, 2000000
-local CAST_WINDOW = 5                           -- seconds (GetTime) from a gathering / skinning cast to its loot window
-local VENDOR_AGAIN = 3600                       -- the same vendor with the same stock is recorded at most once an hour
-local LF = string.char(10)
-local TEXT_MAX = { title = 200, details = 8000, objectives = 4000, progress = 4000, completion = 8000, gossip = 4000, read = 8000, line = 2000 }   -- bytes
+K.PREFIX = "|cffd8b84aKutzInventory|r: "
+K.MAX_EVENTS, K.MAX_AGE, K.MAX_BYTES = 5000, 30 * 86400, 2000000
+K.CAST_WINDOW = 5                           -- seconds (GetTime) from a gathering / skinning cast to its loot window
+K.VENDOR_AGAIN = 3600                       -- the same vendor with the same stock is recorded at most once an hour
+K.LF = string.char(10)
+K.TEXT_MAX = { title = 200, details = 8000, objectives = 4000, progress = 4000, completion = 8000, gossip = 4000, read = 8000, line = 2000 }   -- bytes
 
 local function Plain(v)
     if issecretvalue and issecretvalue(v) then return nil end
@@ -136,7 +139,7 @@ local function Try(fn, ...)
     if ok then return a, b, c, d, e, f, g, h, i, j end
 end
 local function Secret(v) return issecretvalue ~= nil and issecretvalue(v) and true or false end
-local function Say(msg) print(PREFIX .. msg) end
+local function Say(msg) print(K.PREFIX .. msg) end
 local function Num(v) v = Plain(v); return type(v) == "number" and v or nil end
 local function Int(v, min) v = Num(v); if v and v == math.floor(v) and v >= (min or 0) then return v end end
 
@@ -180,13 +183,27 @@ end
 ---------------------------------------------------------------------------
 -- caps: 5000 events, 30 days, ~2 MB of JSON. Over a cap, prune to 90% of it so it doesn't run on every event.
 ---------------------------------------------------------------------------
-local bytes = 0                                 -- the events' approximate JSON size, kept as they are added
+local bytes = 0                                 -- the events' approximate JSON size, kept as they are added; nil after
+                                                -- the load until counted (by Prune, when it is first needed)
 
 -- A whole number below 1e14 prints as its plain digits ("%.14g"), so its length is counted without making a string:
 -- the same answer as #tostring(v), with less garbage when every event is sized at load and on each prune.
 local function Digits(v)
     local n, x = 1, 1e1                         -- 1e1, not 10: the offline checks' Lua has 32-bit integers that wrap
     while v >= x do n, x = n + 1, x * 1e1 end
+    return n
+end
+
+-- A packed where (see Pack below), "map|uiMap|itype|difficulty|x|y": the size of the table it stands for. Its numbers
+-- are written as tostring writes them, so a field's length is the number's size.
+local WHERE_FIELDS = { "map", "uiMap", "itype", "difficulty", "x", "y" }
+local function WhereSize(text)
+    local n, pos = 2, 1
+    for i = 1, 6 do
+        local bar = text:find("|", pos, true) or #text + 1
+        if bar > pos then n = n + (bar - pos) + (i == 3 and 2 or 0) + #WHERE_FIELDS[i] + 4 end
+        pos = bar + 1
+    end
     return n
 end
 
@@ -201,20 +218,26 @@ local function Size(v)
     if t == "boolean" then return 5 end
     if t ~= "table" then return 4 end
     local n = 2
-    for k, x in pairs(v) do n = n + Size(x) + (type(k) == "string" and #k + 4 or 1) end
+    for k, x in pairs(v) do
+        if k == "who" and type(x) == "number" then          -- a packed event's who: the pooled table's size
+            local d = KutzInventoryObsDB
+            x = type(d) == "table" and type(d.whoPool) == "table" and d.whoPool[x] or nil
+        end
+        n = n + (k == "where" and type(x) == "string" and WhereSize(x) or Size(x)) + (type(k) == "string" and #k + 4 or 1)
+    end
     return n
 end
 
 local function Prune(d, headroom)
     local now, keep, sizes, total = time(), {}, {}, 0
     for _, e in ipairs(d.events) do
-        if type(e) == "table" and type(e.t) == "number" and e.t + MAX_AGE >= now then
+        if type(e) == "table" and type(e.t) == "number" and e.t + K.MAX_AGE >= now then
             local s = Size(e)
             keep[#keep + 1], sizes[#sizes + 1], total = e, s, total + s
         end
     end
-    local maxEvents, maxBytes = MAX_EVENTS, MAX_BYTES
-    if headroom then maxEvents, maxBytes = math.floor(MAX_EVENTS * 0.9), math.floor(MAX_BYTES * 0.9) end
+    local maxEvents, maxBytes = K.MAX_EVENTS, K.MAX_BYTES
+    if headroom then maxEvents, maxBytes = math.floor(K.MAX_EVENTS * 0.9), math.floor(K.MAX_BYTES * 0.9) end
     local drop = math.max(0, #keep - maxEvents)
     for i = 1, drop do total = total - sizes[i] end
     while total > maxBytes and drop < #keep do drop = drop + 1; total = total - sizes[drop] end
@@ -226,23 +249,39 @@ local function Prune(d, headroom)
     d.events, bytes = keep, total
 end
 
+-- At load: the 30-day and 5000-event caps and anything that is not an event, without sizing each event (Prune does
+-- that when the size is first needed, or 12 s after the load)
+local function DropOld(d)
+    local now, keep = time(), {}
+    for _, e in ipairs(d.events) do
+        if type(e) == "table" and type(e.t) == "number" and e.t + K.MAX_AGE >= now then keep[#keep + 1] = e end
+    end
+    local drop = #keep - K.MAX_EVENTS
+    if drop > 0 then
+        local out = {}
+        for i = drop + 1, #keep do out[#out + 1] = keep[i] end
+        keep = out
+    end
+    d.events, bytes = keep, nil
+end
+
 local function Add(e)
     local d = DB()
     if not (d and d.on and d.agreed) then return end   -- the one gate: nothing is stored while off
     d.events[#d.events + 1] = e
-    bytes = bytes + Size(e)
-    if #d.events > MAX_EVENTS or bytes > MAX_BYTES then Prune(d, true) end
+    if not bytes then Prune(d) else bytes = bytes + Size(e) end
+    if #d.events > K.MAX_EVENTS or bytes > K.MAX_BYTES then Prune(d, true) end
 end
 
 ---------------------------------------------------------------------------
 -- what every event carries: id, time, build, where, who
 ---------------------------------------------------------------------------
-local ALNUM = "0123456789abcdefghijklmnopqrstuvwxyz"
+K.ALNUM = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 local function Prefix(d)                        -- the install's random prefix, made on first use
     if type(d.prefix) ~= "string" or d.prefix == "" then
         local p = {}
-        for i = 1, 6 do local r = math.random(1, 36); p[i] = ALNUM:sub(r, r) end
+        for i = 1, 6 do local r = math.random(1, 36); p[i] = K.ALNUM:sub(r, r) end
         d.prefix = table.concat(p)
     end
     return d.prefix
@@ -299,6 +338,72 @@ local function Who()                            -- the recording character: leve
              faction = type(faction) == "string" and faction ~= "" and faction or nil, name = name, surname = surname }
 end
 
+---------------------------------------------------------------------------
+-- At rest (at logout, and at load for an older save) the saved events are packed: thousands of events written by
+-- a few characters carried a who table each, and a where table each. Now
+--   KutzInventoryObsDB.whoPool = { { level, class, faction, name, surname }, ... }, each different who once,
+--   event.who = its index in whoPool, event.where = "map|uiMap|itype|difficulty|x|y" ("" = none).
+-- Events of this session stay tables until the logout. A who or where that would not read back exactly stays a
+-- table. Size counts a packed event as the tables it stands for, so the caps do not move; tools/convert.js turns
+-- both shapes into the same export.
+---------------------------------------------------------------------------
+local pack = { WHO = { level = "number", class = "number", faction = "string", name = "string", surname = "string" },
+               WHO_KEYS = { "level", "class", "faction", "name", "surname" }, SEP = string.char(31) }
+
+function pack.Text(v)                           -- a number as tostring writes it, only if it reads back the same
+    if type(v) ~= "number" then return nil end
+    if v % 1 == 0 and v > -1e14 and v < 1e14 then return string.format("%.0f", v) end
+    local t = tostring(v)
+    if tonumber(t) == v then return t end
+end
+
+function pack.Where(w)
+    local parts = {}
+    for k, x in pairs(w) do
+        local i
+        for j = 1, 6 do if WHERE_FIELDS[j] == k then i = j end end
+        if not i then return nil end
+        if i == 3 then
+            if type(x) ~= "string" or x == "" or x:find("|", 1, true) then return nil end
+            parts[i] = x
+        else
+            parts[i] = pack.Text(x)
+            if not parts[i] then return nil end
+        end
+    end
+    for j = 1, 6 do parts[j] = parts[j] or "" end
+    return table.concat(parts, "|")
+end
+
+function pack.WhoKey(w)
+    for k, x in pairs(w) do
+        if pack.WHO[k] ~= type(x) or (type(x) == "string" and x:find(pack.SEP, 1, true)) then return nil end
+    end
+    local key = ""
+    for _, k in ipairs(pack.WHO_KEYS) do key = key .. tostring(w[k] == nil and "" or w[k]) .. pack.SEP end
+    return key
+end
+
+function pack.Run(d)
+    if type(d) ~= "table" or type(d.events) ~= "table" then return end
+    local old, pool, index = d.whoPool, {}, {}
+    for _, e in ipairs(d.events) do
+        if type(e) == "table" then
+            local w = e.who
+            if type(w) == "number" then w = type(old) == "table" and old[w] or nil; e.who = w end
+            local key = type(w) == "table" and pack.WhoKey(w)
+            if key then
+                local i = index[key]
+                if not i then i = #pool + 1; pool[i], index[key] = w, i end
+                e.who = i
+            end
+            if type(e.where) == "table" then e.where = pack.Where(e.where) or e.where end
+        end
+    end
+    d.whoPool = pool[1] and pool or nil
+end
+ns.PackObservations, ns.ObsSize = pack.Run, Size  -- for the offline checks
+
 local function NewEvent(kind)
     local d = DB()
     local e = { id = NewId(d), t = time(), type = kind, where = Where(), who = Who() }
@@ -332,12 +437,12 @@ end
 
 -- An item link's colour as rrggbb. WoW Forever writes the item's quality instead of a colour, "|cnIQ2:|Hitem:..." (2 =
 -- uncommon); older links write the colour itself, "|cff1eff00|Hitem:...". The short link keeps the colour form for both.
-local QUALITY_COLOUR = { [0] = "9d9d9d", "ffffff", "1eff00", "0070dd", "a335ee", "ff8000", "e6cc80", "00ccff" }
+K.QUALITY_COLOUR = { [0] = "9d9d9d", "ffffff", "1eff00", "0070dd", "a335ee", "ff8000", "e6cc80", "00ccff" }
 local function LinkColour(link)
     local colour = link:match("|c[fF][fF](%x%x%x%x%x%x)")
     if colour then return colour:lower() end
     local quality = link:match("|cnIQ(%d):")
-    return quality and QUALITY_COLOUR[tonumber(quality)] or nil
+    return quality and K.QUALITY_COLOUR[tonumber(quality)] or nil
 end
 
 -- An item link cut down to the item's own facts: "|cffa335ee|Hitem:19019|h[Thunderfury]|h|r", or nil. A copy with a
@@ -365,11 +470,11 @@ local GATHER_SPELLS = {                         -- spell id -> how the loot wind
     [2575] = "mine", [2576] = "mine", [3564] = "mine", [10248] = "mine",
     [8613] = "skin", [8617] = "skin", [8618] = "skin", [10768] = "skin",
 }
-local gatherNames                               -- the same, by the spells' names in the client's language
-local lastCast = { kind = nil, at = -1000 }
-local bossNpcs = {}                             -- npc ids seen as boss1..boss5 this session
-local lastUsedItem = { id = nil, at = -1000 }   -- a container item just opened from the bags
-local lootDone = false                          -- this loot window was read; false again once it closes
+st.gatherNames = nil                               -- the same, by the spells' names in the client's language
+st.lastCast = { kind = nil, at = -1000 }
+st.bossNpcs = {}                             -- npc ids seen as boss1..boss5 this session
+st.lastUsedItem = { id = nil, at = -1000 }   -- a container item just opened from the bags
+st.lootDone = false                          -- this loot window was read; false again once it closes
 local Sighting                                  -- (unit, open): the npcs summary's update, defined below
 -- objective credit (1.20.0), its functions below: WINDOW seconds of this player's own evidence, at most SAW entries;
 -- want = the objective types still open at the last scan (no evidence is kept for a type no objective needs)
@@ -385,15 +490,15 @@ end
 local function GatherKind(spellId)
     spellId = Plain(spellId)
     if GATHER_SPELLS[spellId] then return GATHER_SPELLS[spellId] end
-    if not gatherNames then
-        gatherNames = {}
+    if not st.gatherNames then
+        st.gatherNames = {}
         for id, kind in pairs({ [2366] = "herb", [2575] = "mine", [8613] = "skin" }) do
             local name = SpellName(id)
-            if type(name) == "string" and name ~= "" then gatherNames[name] = kind end
+            if type(name) == "string" and name ~= "" then st.gatherNames[name] = kind end
         end
     end
     local name = spellId and SpellName(spellId)
-    return name and gatherNames[name] or nil
+    return name and st.gatherNames[name] or nil
 end
 
 local function Now() return Num(Try(GetTime)) or 0 end
@@ -428,15 +533,15 @@ end
 function de.Done(unit, spellId)                 -- UNIT_SPELLCAST_SUCCEEDED
     if unit ~= "player" or not de.Is(spellId) then return end
     local now = Now()
-    de.at, de.item = now, now - de.startAt <= CAST_WINDOW and de.pending or nil
+    de.at, de.item = now, now - de.startAt <= K.CAST_WINDOW and de.pending or nil
     de.pending = nil
 end
 
 function de.Window()                            -- this loot window follows a Disenchant
-    return Now() - de.at <= CAST_WINDOW and not (lastUsedItem.at > de.at)
+    return Now() - de.at <= K.CAST_WINDOW and not (st.lastUsedItem.at > de.at)
 end
 
-function de.Closed() if Now() - de.at <= CAST_WINDOW then de.at, de.item = -1000, nil end end   -- one window per cast
+function de.Closed() if Now() - de.at <= K.CAST_WINDOW then de.at, de.item = -1000, nil end end   -- one window per cast
 
 local function UnitOf(guid)                     -- a unit token that is this GUID right now (to read its level), or nil
     for _, unit in ipairs({ "target", "mouseover", "focus" }) do
@@ -445,7 +550,7 @@ local function UnitOf(guid)                     -- a unit token that is this GUI
 end
 
 local function IsBoss(unit, npc)
-    if bossNpcs[npc] then return true end
+    if st.bossNpcs[npc] then return true end
     return unit ~= nil and (Plain(Try(UnitClassification, unit)) == "worldboss" or Plain(Try(UnitLevel, unit)) == -1)
 end
 
@@ -454,7 +559,7 @@ end
 -- (a disenchant window without the destroyed item's id).
 local function Source(guid, via, fishing)
     local what, id = FromGuid(guid)
-    local cast = Now() - lastCast.at <= CAST_WINDOW and lastCast.kind or nil
+    local cast = Now() - st.lastCast.at <= K.CAST_WINDOW and st.lastCast.kind or nil
     local src = {}
     if not fishing and not what and de.Window() then
         local item = type(guid) == "string" and guid:match("^Item%-") and C_Item and C_Item.GetItemIDByGUID
@@ -473,7 +578,7 @@ local function Source(guid, via, fishing)
     elseif type(guid) == "string" and guid:match("^Item%-") then
         src.kind = "container"
         local item = C_Item and C_Item.GetItemIDByGUID and Int(Try(C_Item.GetItemIDByGUID, guid), 1)
-        if not item and Now() - lastUsedItem.at <= CAST_WINDOW then item = lastUsedItem.id end
+        if not item and Now() - st.lastUsedItem.at <= K.CAST_WINDOW then item = st.lastUsedItem.id end
         src.item = item
     elseif cast == "herb" or cast == "mine" then src.kind = cast   -- a node the client didn't name
     else src.kind = "other" end
@@ -483,18 +588,18 @@ local function Source(guid, via, fishing)
 end
 
 -- The same corpse / node opened twice is one open; skinning it is another open of kind "skin".
-local opened                                    -- "guid|kind" -> true, built from the saved events on first use
+st.opened = nil                                    -- "guid|kind" -> true, built from the saved events on first use
 local function Opened(key)
-    if not opened then
-        opened = {}
+    if not st.opened then
+        st.opened = {}
         for _, e in ipairs(DB().events) do
             if type(e) == "table" and e.type == "loot" and type(e.src) == "table" and e.src.guid then
-                opened[e.src.guid .. "|" .. (e.src.via == "roll" and "roll" or tostring(e.src.kind))] = true
+                st.opened[e.src.guid .. "|" .. (e.src.via == "roll" and "roll" or tostring(e.src.kind))] = true
             end
         end
     end
-    if opened[key] then return true end
-    opened[key] = true
+    if st.opened[key] then return true end
+    st.opened[key] = true
     return false
 end
 
@@ -507,22 +612,22 @@ end
 -- loot window of ours showed those items in (then the window recorded them already, and nothing is added but "won");
 -- the boss killed in the last 5 minutes whose loot nobody has rolled yet; else none (kind "other": the instance only).
 -- A window opened later on a sourceless list's items names its corpse after all.
-local ROLL_SETTLE = 2                           -- seconds after a burst's last START_LOOT_ROLL before the burst is read
-local BOSS_LOOT = 300                           -- a boss's roll burst comes within 5 minutes of the kill
-local RECENT = 300                              -- loot windows, rolls and sourceless roll lists kept this long to match
-local recentWindows = {}                        -- { at, guid, byId = { [itemId] = that item's table in its event } }
-local sourceless = {}                           -- { at, e }: roll events recorded without a corpse yet
-local rolled = {}                               -- { at, id, item }: items that went to a roll, for "You won"
-local pendingRolls, rollToken = {}, 0
-local bossKill                                  -- { guid, npc, encounter, map, at, claimed }: the last boss killed
-local bossEncounter = {}                        -- creature GUID -> encounter id, for the bosses killed this session
+K.ROLL_SETTLE = 2                           -- seconds after a burst's last START_LOOT_ROLL before the burst is read
+K.BOSS_LOOT = 300                           -- a boss's roll burst comes within 5 minutes of the kill
+K.RECENT = 300                              -- loot windows, rolls and sourceless roll lists kept this long to match
+st.recentWindows = {}                        -- { at, guid, byId = { [itemId] = that item's table in its event } }
+st.sourceless = {}                           -- { at, e }: roll events recorded without a corpse yet
+st.rolled = {}                               -- { at, id, item }: items that went to a roll, for "You won"
+st.pendingRolls, st.rollToken = {}, 0
+st.bossKill = nil                                  -- { guid, npc, encounter, map, at, claimed }: the last boss killed
+st.bossEncounter = {}                        -- creature GUID -> encounter id, for the bosses killed this session
 -- the corpses the game flags as holding loot for this player, and the roll bursts they may be the corpse of (below)
 local flag = { on = {}, n = 0, MAX = 400, WARM = 600, FLIP = 0.5, OWN = 1, from = -1000, windowAt = -1000, open = false,
                bursts = {}, burst = nil, ends = {} }
 
 local function Fresh(list)                      -- the entries of the last RECENT seconds
     local now, out = Now(), {}
-    for _, x in ipairs(list) do if now - x.at <= RECENT then out[#out + 1] = x end end
+    for _, x in ipairs(list) do if now - x.at <= K.RECENT then out[#out + 1] = x end end
     return out
 end
 
@@ -533,7 +638,7 @@ local function RollSource(guid)
     local src = { via = "roll", threshold = Int(Try(GetLootThreshold)) }
     if what == "npc" then
         local unit = UnitOf(guid)
-        src.kind, src.npc, src.guid, src.encounter = IsBoss(unit, id) and "boss" or "mob", id, guid, bossEncounter[guid]
+        src.kind, src.npc, src.guid, src.encounter = IsBoss(unit, id) and "boss" or "mob", id, guid, st.bossEncounter[guid]
         src.level = unit and Int(Try(UnitLevel, unit), 1) or nil
     elseif what == "object" then src.kind, src.object, src.guid = "chest", id, guid
     else src.kind = "other" end
@@ -543,17 +648,17 @@ end
 -- A loot window showed this corpse (src) with these items: rolls on them are this corpse's, and a roll list recorded
 -- before without a corpse that shares an item gets this one.
 local function Windowed(src, byId)
-    recentWindows = Fresh(recentWindows)
-    recentWindows[#recentWindows + 1] = { at = Now(), guid = src.guid, byId = byId }
-    if bossKill and src.guid == bossKill.guid then bossKill.claimed = true end
-    sourceless = Fresh(sourceless)
-    for i = #sourceless, 1, -1 do
-        local e = sourceless[i].e
+    st.recentWindows = Fresh(st.recentWindows)
+    st.recentWindows[#st.recentWindows + 1] = { at = Now(), guid = src.guid, byId = byId }
+    if st.bossKill and src.guid == st.bossKill.guid then st.bossKill.claimed = true end
+    st.sourceless = Fresh(st.sourceless)
+    for i = #st.sourceless, 1, -1 do
+        local e = st.sourceless[i].e
         for _, it in ipairs(e.items) do
             if byId[it.id] then
                 e.src = RollSource(src.guid)
                 Opened(src.guid .. "|roll")
-                table.remove(sourceless, i)
+                table.remove(st.sourceless, i)
                 for _, b in ipairs(flag.bursts) do if b.e == e then b.named = true end end
                 break
             end
@@ -636,7 +741,7 @@ function flag.Roll(handle)                      -- START_LOOT_ROLL: the burst th
         b = { at = now, map = flag.Map(), cands = {}, handles = {}, left = 0, warm = now - flag.from < flag.WARM }
         for guid, f in pairs(flag.on) do if f.map == b.map then b.cands[guid] = true end end
         local keep = {}
-        for _, x in ipairs(flag.bursts) do if now - x.at <= RECENT then keep[#keep + 1] = x end end
+        for _, x in ipairs(flag.bursts) do if now - x.at <= K.RECENT then keep[#keep + 1] = x end end
         keep[#keep + 1] = b
         flag.bursts, flag.burst = keep, b
     end
@@ -698,11 +803,11 @@ function flag.Resolve(b, at)                    -- the burst's list (b.e) has no
     end
     if not guid or Opened(guid .. "|roll") then return end   -- that corpse's roll list is recorded already: not this one
     local what, npc = FromGuid(guid)
-    if b.enc and what == "npc" then bossNpcs[npc], bossEncounter[guid] = true, bossEncounter[guid] or b.enc end
+    if b.enc and what == "npc" then st.bossNpcs[npc], st.bossEncounter[guid] = true, st.bossEncounter[guid] or b.enc end
     local threshold = b.e.src.threshold
     b.e.src = RollSource(guid)
     b.e.src.threshold, b.e.src.by = threshold, by
-    for i = #sourceless, 1, -1 do if sourceless[i].e == b.e then table.remove(sourceless, i) end end
+    for i = #st.sourceless, 1, -1 do if st.sourceless[i].e == b.e then table.remove(st.sourceless, i) end end
 end
 
 function flag.Done(handle)                      -- LOOT_ROLLS_COMPLETE
@@ -730,9 +835,9 @@ end
 -- source the client names by GUID, which Opened() counts once. Nothing without a GUID, no dead-target fallback (the
 -- target may be another corpse by now) and no empty open.
 local function RecordLoot(ready)
-    local again = lootDone
+    local again = st.lootDone
     if again and not ready then return end
-    lootDone = true
+    st.lootDone = true
     local fishing = Plain(Try(IsFishingLoot)) == true
     local sources, order = {}, {}
     local function Of(guid, via)
@@ -777,7 +882,7 @@ local function RecordLoot(ready)
     for _, key in ipairs(order) do
         local s = sources[key]
         local src = Source(s.guid, s.via, fishing)
-        if src and src.guid then src.encounter = bossEncounter[src.guid] end
+        if src and src.guid then src.encounter = st.bossEncounter[src.guid] end
         local skip = not src or (again and not (src.guid and s.via == "slot"))
         if not skip then
             -- the event (and its id) is made only for an open that is kept
@@ -794,11 +899,11 @@ end
 -- One burst of rolls, read ROLL_SETTLE seconds after its last roll started (so a window this player opened on the same
 -- corpse has been recorded first): one event per corpse, items merged by id like a window's.
 local function FlushRolls()
-    local list, burst = pendingRolls, flag.burst
-    pendingRolls, flag.burst = {}, nil
+    local list, burst = st.pendingRolls, flag.burst
+    st.pendingRolls, flag.burst = {}, nil
     if #list == 0 then return end
     local now = Now()
-    recentWindows, rolled = Fresh(recentWindows), Fresh(rolled)
+    st.recentWindows, st.rolled = Fresh(st.recentWindows), Fresh(st.rolled)
     local groups, order = {}, {}                -- by the GUID the client gave, else all together
     for _, r in ipairs(list) do
         local key = r.guid or ""
@@ -811,14 +916,14 @@ local function FlushRolls()
         local guid, rest = g.guid, {}
         for _, r in ipairs(g.rolls) do
             local seen
-            for i = #recentWindows, 1, -1 do
-                local w = recentWindows[i]
+            for i = #st.recentWindows, 1, -1 do
+                local w = st.recentWindows[i]
                 if (not guid or w.guid == guid) and w.byId[r.id] then seen = w; break end
             end
             if seen then                        -- recorded already by the window: only remember it for "You won"
                 guid = guid or seen.guid
-                if bossKill and seen.guid == bossKill.guid then bossKill.claimed = true end
-                rolled[#rolled + 1] = { at = now, id = r.id, item = seen.byId[r.id] }
+                if st.bossKill and seen.guid == st.bossKill.guid then st.bossKill.claimed = true end
+                st.rolled[#st.rolled + 1] = { at = now, id = r.id, item = seen.byId[r.id] }
             else rest[#rest + 1] = r end
         end
         if #rest > 0 then
@@ -830,20 +935,20 @@ local function FlushRolls()
             local own = not guid and key == "" and flag.OfEncounter(burst, enc) or nil
             if own and #own == 1 then
                 guid, by = own[1], "end"
-                if bossKill and bossKill.encounter == enc then bossKill.claimed = true end
+                if st.bossKill and st.bossKill.encounter == enc then st.bossKill.claimed = true end
             elseif own and #own > 1 then
                 burst.cands, burst.warm = {}, false
                 for _, g in ipairs(own) do burst.cands[g] = true end
-            elseif not guid and bossKill and not bossKill.claimed and now - bossKill.at <= BOSS_LOOT and bossKill.map == Where().map
-               and (enc == nil or enc == bossKill.encounter) then
-                guid = bossKill.guid
+            elseif not guid and st.bossKill and not st.bossKill.claimed and now - st.bossKill.at <= K.BOSS_LOOT and st.bossKill.map == Where().map
+               and (enc == nil or enc == st.bossKill.encounter) then
+                guid = st.bossKill.guid
             end
             if own and #own == 0 and not guid then burst.named = true end
-            if guid and bossKill and guid == bossKill.guid then bossKill.claimed = true end
+            if guid and st.bossKill and guid == st.bossKill.guid then st.bossKill.claimed = true end
             enc = enc and enc > 0 and enc or nil
-            if guid and enc and not bossEncounter[guid] then
+            if guid and enc and not st.bossEncounter[guid] then
                 local what, npc = FromGuid(guid)
-                if what == "npc" then bossNpcs[npc], bossEncounter[guid] = true, enc end
+                if what == "npc" then st.bossNpcs[npc], st.bossEncounter[guid] = true, enc end
             end
             if not (guid and Opened(guid .. "|roll")) then
                 local e, byId = NewEvent("loot"), {}
@@ -852,11 +957,11 @@ local function FlushRolls()
                 for _, r in ipairs(rest) do
                     if byId[r.id] then byId[r.id].n = byId[r.id].n + r.n
                     else byId[r.id] = { id = r.id, n = r.n, link = r.link }; e.items[#e.items + 1] = byId[r.id] end
-                    rolled[#rolled + 1] = { at = now, id = r.id, item = byId[r.id] }
+                    st.rolled[#st.rolled + 1] = { at = now, id = r.id, item = byId[r.id] }
                 end
                 Add(e)
                 if not guid then
-                    sourceless = Fresh(sourceless); sourceless[#sourceless + 1] = { at = now, e = e }
+                    st.sourceless = Fresh(st.sourceless); st.sourceless[#st.sourceless + 1] = { at = now, e = e }
                     e.src.encounter = enc       -- the boss's list, its corpse not known (yet)
                     if burst and key == "" and not burst.e then burst.e, burst.enc = e, enc end
                 end
@@ -881,7 +986,7 @@ local function GuidIn(...)                      -- the first creature or object 
     end
 end
 
-local pulled = {}                               -- creature GUIDs the group targeted alive when the encounter started
+st.pulled = {}                               -- creature GUIDs the group targeted alive when the encounter started
 
 local function GroupTargets()                   -- unit, creature GUID, dead? for this player's and the group's targets
     local units, out = { "target", "focus", "mouseover" }, {}
@@ -896,8 +1001,8 @@ local function GroupTargets()                   -- unit, creature GUID, dead? fo
 end
 
 local function Pulled(reset)                    -- ENCOUNTER_START (reset) and each engaged unit: who the group is on
-    if reset then pulled = {} end
-    for _, u in ipairs(GroupTargets()) do if not u.dead then pulled[u.guid] = true end end
+    if reset then st.pulled = {} end
+    for _, u in ipairs(GroupTargets()) do if not u.dead then st.pulled[u.guid] = true end end
 end
 
 -- The boss of an encounter just won: the dead creature most of the group is targeting, among those it was on when the
@@ -909,22 +1014,22 @@ local function KilledBoss(encounter, last)
         if u.dead then
             local guid = u.guid
             votes[guid] = (votes[guid] or 0) + 1
-            if pulled[guid] and votes[guid] > most then best, most = guid, votes[guid] end
+            if st.pulled[guid] and votes[guid] > most then best, most = guid, votes[guid] end
             if votes[guid] > anyMost then any, anyMost = guid, votes[guid] end
         end
     end
-    if not best and (last or not next(pulled)) then best = any end
+    if not best and (last or not next(st.pulled)) then best = any end
     if not best then return false end
     local _, npc = FromGuid(best)
-    bossNpcs[npc], bossEncounter[best] = true, encounter
-    bossKill = { guid = best, npc = npc, encounter = encounter, map = Where().map, at = Now(), claimed = false }
+    st.bossNpcs[npc], st.bossEncounter[best] = true, encounter
+    st.bossKill = { guid = best, npc = npc, encounter = encounter, map = Where().map, at = Now(), claimed = false }
     return true
 end
 
 -- "You won: [item]" (any language, and the newer one-line forms when the client has them): only this player's own line.
-local WON_FORMATS = { "LOOT_ROLL_YOU_WON", "LOOT_ROLL_YOU_WON_NO_SPAM_NEED", "LOOT_ROLL_YOU_WON_NO_SPAM_GREED",
+K.WON_FORMATS = { "LOOT_ROLL_YOU_WON", "LOOT_ROLL_YOU_WON_NO_SPAM_NEED", "LOOT_ROLL_YOU_WON_NO_SPAM_GREED",
                       "LOOT_ROLL_YOU_WON_NO_SPAM_DE", "LOOT_ROLL_YOU_WON_NO_SPAM_TRANSMOG" }
-local function FormatPattern(fmt)               -- "You won: %s" -> "^You won: (.+)$" (as Raids.lua; a translation may write %1$s)
+function roll.FormatPattern(fmt)               -- "You won: %s" -> "^You won: (.+)$" (as Raids.lua; a translation may write %1$s)
     local parts, i = {}, 1
     local function esc(s) return (s:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")) end
     while i <= #fmt do
@@ -936,22 +1041,22 @@ local function FormatPattern(fmt)               -- "You won: %s" -> "^You won: (
     end
     return "^" .. table.concat(parts) .. "$"
 end
-local wonPatterns
-local function WonPatterns()
-    if wonPatterns then return wonPatterns end
-    wonPatterns = {}
-    for i, name in ipairs(WON_FORMATS) do
+roll.wonPatterns = nil
+function roll.WonPatterns()
+    if roll.wonPatterns then return roll.wonPatterns end
+    roll.wonPatterns = {}
+    for i, name in ipairs(K.WON_FORMATS) do
         local fmt = _G[name]
         if i == 1 and (type(fmt) ~= "string" or fmt == "") then fmt = "You won: %s" end
-        if type(fmt) == "string" and fmt ~= "" then wonPatterns[#wonPatterns + 1] = FormatPattern(fmt) end
+        if type(fmt) == "string" and fmt ~= "" then roll.wonPatterns[#roll.wonPatterns + 1] = roll.FormatPattern(fmt) end
     end
-    return wonPatterns
+    return roll.wonPatterns
 end
 
-local function Won(text)
-    if #rolled == 0 or type(text) ~= "string" then return end
+function roll.Won(text)
+    if #st.rolled == 0 or type(text) ~= "string" then return end
     local link
-    for _, p in ipairs(WonPatterns()) do
+    for _, p in ipairs(roll.WonPatterns()) do
         for _, c in ipairs({ text:match(p) }) do
             if type(c) == "string" and c:find("|Hitem:", 1, true) then link = c end
         end
@@ -959,9 +1064,9 @@ local function Won(text)
     end
     local id = ItemId(link)
     if not id then return end
-    rolled = Fresh(rolled)
-    for i = #rolled, 1, -1 do
-        local r = rolled[i]
+    st.rolled = Fresh(st.rolled)
+    for i = #st.rolled, 1, -1 do
+        local r = st.rolled[i]
         if r.id == id and not r.item.won then r.item.won = true; return end
     end
 end
@@ -969,14 +1074,14 @@ end
 ---------------------------------------------------------------------------
 -- quests: accepted (with the giver) and turned in (with the ender), both with the rewards the quest window listed
 ---------------------------------------------------------------------------
-local detail = nil                              -- { quest, what, id, at, rewards } from the quest window that offered it
-local turnin = nil                              -- { quest, what, id, items, choices, chose, rewards } from the reward window
-local progress = nil                            -- { quest, text } from the "do you have it yet?" window before it
-local hookedReward, haveTurnedInEvent = false, false
 -- the extras (1.18.0), filled in further down: facts from the quest log on accept; the reward window's XP and the
 -- reputation a turn-in changed. rep: the watch { quest, before = { [factionID] = standing }, at, turned, spoiled, e }
 local qx = { REP_MAX = 6, REP_D = 100000, STALE = 300, WAIT = 1, FACTIONS = 1000, GUILD = 1168, rep = nil,
              OBJECTIVES = 12, POIS = 8, DATA_WAIT = 10, waiting = {} }
+qx.detail = nil                              -- { quest, what, id, at, rewards } from the quest window that offered it
+qx.turnin = nil                              -- { quest, what, id, items, choices, chose, rewards } from the reward window
+qx.progress = nil                            -- { quest, text } from the "do you have it yet?" window before it
+qx.hookedReward, qx.haveTurnedInEvent = false, false
 
 -- The quest window's words. The game writes the character's name into them; it goes back to "$N", so the text is the
 -- quest's and not about the player. Cut to the field's limit on a whole UTF-8 character.
@@ -991,7 +1096,7 @@ end
 local function Prose(s, max, names, fold)
     s = Plain(s)
     if type(s) ~= "string" then return nil end
-    s = s:gsub("%c", function(c) return c == LF and c or "" end):gsub("^%s+", ""):gsub("%s+$", "")
+    s = s:gsub("%c", function(c) return c == K.LF and c or "" end):gsub("^%s+", ""):gsub("%s+$", "")
     if s == "" then return nil end
     if names then
         for _, name in ipairs(names) do s = ReplaceName(s, name, fold) end
@@ -1019,7 +1124,8 @@ function gameText.Id(v)
 end
 
 function gameText.Room(added)
-    return #DB().events < MAX_EVENTS / 2 and bytes + (added or 0) <= MAX_BYTES / 2
+    if not bytes then Prune(DB()) end
+    return #DB().events < K.MAX_EVENTS / 2 and bytes + (added or 0) <= K.MAX_BYTES / 2
 end
 
 function gameText.PlainText(s)
@@ -1124,7 +1230,7 @@ function gameText.Gossip(kind)
         if ReplaceName(text, name, true) ~= text then return end
     end
     if what == "object" and gameText.HasUnknownName(gameText.Punctuation(text), "npc") then return end
-    text = Cut(text, TEXT_MAX.gossip)
+    text = Cut(text, K.TEXT_MAX.gossip)
     local key = what .. ":" .. id .. ":" .. gameText.Checksum(text)
     gameText.Record("gossip", key, { [what] = id, text = text, kind = kind })
 end
@@ -1191,7 +1297,7 @@ function gameText.BookPage()
         or ("t:" .. gameText.Checksum(title))
     local key = subject .. ":" .. page
     if gameText.Index("read").seen[key] then return end
-    local text = gameText.Prose(Try(ItemTextGetText), TEXT_MAX.read, names)
+    local text = gameText.Prose(Try(ItemTextGetText), K.TEXT_MAX.read, names)
     if not text then return end
     local ok, more = pcall(ItemTextHasNextPage)
     local last = ok and not Secret(more) and (more == false or more == nil)
@@ -1216,18 +1322,18 @@ function gameText.BookUse(id, info)
     if Label(title, 200) and clock then gameText.bookUse = { id = id, title = title, at = clock } end
 end
 
-local function QuestId(...)                     -- QUEST_ACCEPTED is (index, questId) in older clients, (questId) in newer
+function qx.QuestId(...)                     -- QUEST_ACCEPTED is (index, questId) in older clients, (questId) in newer
     if select("#", ...) >= 2 then return gameText.Id((select(2, ...))) end
     return gameText.Id((...))
 end
 
-local function QuestText(fields)                -- { title = GetTitleText, ... } -> { title = "...", ... } or nil
+function qx.QuestText(fields)                -- { title = GetTitleText, ... } -> { title = "...", ... } or nil
     if not gameText.Room() then return end
     local names = gameText.OwnNames()
     if not names then return end
     local out, any = {}, false
     for key, fn in pairs(fields) do
-        local s = Prose(Try(fn), TEXT_MAX[key], names)
+        local s = Prose(Try(fn), K.TEXT_MAX[key], names)
         if s then out[key], any = s, true end
     end
     return any and out or nil
@@ -1235,24 +1341,24 @@ end
 
 -- A quest's text is kept once per quest and act ("7787|accept") among the saved events, and only while the events are
 -- below the half caps, so prose leaves room for drops.
-local texted
-local function WantsText(e, text)
+qx.texted = nil
+function qx.WantsText(e, text)
     if not gameText.Room(Size(e) + Size({ text = text }) - 2) then return false end
-    if not texted then
-        texted = {}
+    if not qx.texted then
+        qx.texted = {}
         for _, e in ipairs(DB().events) do
             if type(e) == "table" and e.type == "quest" and type(e.text) == "table" then
-                texted[tostring(e.quest) .. "|" .. tostring(e.act)] = true
+                qx.texted[tostring(e.quest) .. "|" .. tostring(e.act)] = true
             end
         end
     end
     local key = e.quest .. "|" .. e.act
-    if texted[key] then return false end
-    texted[key] = true
+    if qx.texted[key] then return false end
+    qx.texted[key] = true
     return true
 end
 
-local function RewardItems(kind, count)
+function qx.RewardItems(kind, count)
     local items = {}
     for i = 1, Int(count) or 0 do
         local link = Plain(Try(GetQuestItemLink, kind, i))
@@ -1263,10 +1369,10 @@ local function RewardItems(kind, count)
     return items
 end
 
-local function TurnedIn(questId)
+function qx.Turned(questId)
     local e = NewEvent("quest")
     e.act, e.quest = "turnin", questId
-    local p = turnin
+    local p = qx.turnin
     if p and p.quest == questId then
         if p.what then e[p.what] = p.id end
         local choices = {}
@@ -1275,38 +1381,38 @@ local function TurnedIn(questId)
         r.items, r.choices, r.chose = p.items, choices, p.chose
         e.rewards = r
         e.xp = p.xp
-        if p.text and WantsText(e, p.text) then e.text = p.text end
+        if p.text and qx.WantsText(e, p.text) then e.text = p.text end
     end
     if qx.window == p then qx.window = nil end
-    turnin, progress, qx.turnedAt = nil, nil, Now()
+    qx.turnin, qx.progress, qx.turnedAt = nil, nil, Now()
     Add(e)
     pcall(qx.TurnedIn, questId, e)
 end
 
-local function HookReward()
-    if hookedReward or type(hooksecurefunc) ~= "function" or type(GetQuestReward) ~= "function" then return end
-    hookedReward = pcall(hooksecurefunc, "GetQuestReward", function(choice)
-        local d, p = DB(), turnin
+function qx.HookReward()
+    if qx.hookedReward or type(hooksecurefunc) ~= "function" or type(GetQuestReward) ~= "function" then return end
+    qx.hookedReward = pcall(hooksecurefunc, "GetQuestReward", function(choice)
+        local d, p = DB(), qx.turnin
         if not (d and d.on and p) then return end
         local it = p.choices[Plain(choice)]
         if it then p.chose = it.id end
-        if not haveTurnedInEvent then pcall(TurnedIn, p.quest) end  -- a client without QUEST_TURNED_IN
+        if not qx.haveTurnedInEvent then pcall(qx.Turned, p.quest) end  -- a client without QUEST_TURNED_IN
     end)
 end
 
 ---------------------------------------------------------------------------
 -- vendors: what is for sale when the window opens
 ---------------------------------------------------------------------------
-local vendorSeen = {}                           -- npc id -> { at = time(), sig = ... } this session
-local merchantOpen = false
+vendor.seen = {}                           -- npc id -> { at = time(), sig = ... } this session
+vendor.open = false
 
-local function Repairs(svc)                     -- the services list, with "repair" when this merchant window can repair
+function vendor.Repairs(svc)                     -- the services list, with "repair" when this merchant window can repair
     local can = Plain(Try(CanMerchantRepair))
     if can == true or can == 1 then svc[#svc + 1] = "repair" end
     return svc
 end
 
-local function Cost(i)
+function vendor.Cost(i)
     local cost = {}
     for j = 1, Int((Try(GetMerchantItemCostInfo, i))) or 0 do
         local _, value, link = Try(GetMerchantItemCostItem, i, j)
@@ -1324,7 +1430,7 @@ end
 -- the filter put back straight after, in the same frame, so the window never draws the other list; this module has no
 -- MERCHANT_UPDATE handler, so the filter change cannot start a loop. -> the filter to put back (or nil), and true when
 -- the read is still filtered because the filter could not be switched.
-local function AllMerchantItems()
+function vendor.AllItems()
     local all = Plain(LE_LOOT_FILTER_ALL)
     if type(GetMerchantFilter) ~= "function" or type(all) ~= "number" then return nil, false end
     local was = Try(GetMerchantFilter)
@@ -1334,7 +1440,7 @@ local function AllMerchantItems()
     return was, Plain(Try(GetMerchantFilter)) ~= all
 end
 
-local function VendorItems()
+function vendor.Items()
     local items, sig = {}, {}
     for i = 1, Int((Try(GetMerchantNumItems))) or 0 do
         local id = Int(Try(GetMerchantItemID, i), 1)
@@ -1351,7 +1457,7 @@ local function VendorItems()
             local it = { id = id, n = Int(stack, 1) or 1, link = ItemId(link) == id and link or nil, price = Int(price) or 0,
                          limited = Int(available) }
             if Plain(extended) then
-                local cost = Cost(i)
+                local cost = vendor.Cost(i)
                 if #cost > 0 then it.cost = cost end
             end
             items[#items + 1] = it
@@ -1361,21 +1467,21 @@ local function VendorItems()
     return items, sig
 end
 
-local function RecordVendor()
-    if not merchantOpen then return end
+function vendor.Record()
+    if not vendor.open then return end
     local what, npc = Giver("npc")
     if what ~= "npc" then return end
-    pcall(Sighting, "npc", true, Repairs({ "vendor" }))   -- the window is open with it: the player stands at the vendor
-    local was, filtered = AllMerchantItems()
-    local ok, items, sig = pcall(VendorItems)
+    pcall(Sighting, "npc", true, vendor.Repairs({ "vendor" }))   -- the window is open with it: the player stands at the vendor
+    local was, filtered = vendor.AllItems()
+    local ok, items, sig = pcall(vendor.Items)
     if was ~= nil then Try(SetMerchantFilter, was) end
     if not ok then error(items, 0) end
     if #items == 0 then return end
     local rx = Reaction()
     sig = table.concat(sig, ",") .. "|" .. tostring(rx) .. (filtered and "|filtered" or "")
-    local seen, now = vendorSeen[npc], time()
-    if seen and seen.sig == sig and now - seen.at < VENDOR_AGAIN then return end
-    vendorSeen[npc] = { at = now, sig = sig }
+    local seen, now = vendor.seen[npc], time()
+    if seen and seen.sig == sig and now - seen.at < K.VENDOR_AGAIN then return end
+    vendor.seen[npc] = { at = now, sig = sig }
     local e = NewEvent("vendor")
     e.npc, e.rx, e.items = npc, rx, items
     if filtered then e.filtered = true end
@@ -1385,16 +1491,16 @@ end
 ---------------------------------------------------------------------------
 -- trainers: what a class or profession trainer teaches, at what price, when the window opens
 ---------------------------------------------------------------------------
-local TRAINER_AGAIN = 7 * 86400                 -- the same trainer with the same list is recorded at most once a week
-local TRAINER_ROWS, TRAINER_TRIES = 400, 5      -- rows kept; reads per window while the list comes back empty
-local TRAINER_FILTERS = { "available", "unavailable", "used" }
-local TRAINER_STATE = { available = "a", unavailable = "u", used = "k" }
+K.TRAINER_AGAIN = 7 * 86400                 -- the same trainer with the same list is recorded at most once a week
+K.TRAINER_ROWS, K.TRAINER_TRIES = 400, 5      -- rows kept; reads per window while the list comes back empty
+K.TRAINER_FILTERS = { "available", "unavailable", "used" }
+K.TRAINER_STATE = { available = "a", unavailable = "u", used = "k" }
 local trainer = { open = false, done = false, pending = false, reading = false, tries = 0, token = 0 }
-local trainerSeen                               -- npc .. "|" .. signature -> the newest t, from the saved events on first use
+trainer.seen = nil                               -- npc .. "|" .. signature -> the newest t, from the saved events on first use
 
 -- "class" (any general trainer), "profession", or nil for the hunter's Beast Training window (no trainer NPC, and it
 -- costs training points, not copper)
-local function TrainerKind()
+function trainer.Kind()
     local T, E = C_Trainer, Enum and Enum.TrainerType
     local t = T and T.GetTrainerType and Plain(Try(T.GetTrainerType))
     if t ~= nil then
@@ -1406,7 +1512,7 @@ end
 
 -- A service's spell id: the client has no GetTrainerServiceSpellID, but its tooltip data names the spell. nil when the
 -- client gives none (or names something that is not a spell).
-local function TrainerSpell(i)
+function trainer.Spell(i)
     local TI, spell = C_TooltipInfo, Enum and Enum.TooltipDataType and Enum.TooltipDataType.Spell
     if not (TI and type(TI.GetTrainerService) == "function" and spell ~= nil) then return nil end
     local data = Try(TI.GetTrainerService, i)
@@ -1416,7 +1522,7 @@ end
 
 -- What makes two readings of a trainer the same list: each service's name, rank, cost, level and skill, and rx. Not
 -- st (learning a spell changes nothing) and not the spell id (the same whether or not the tooltip answered).
-local function TrainerSig(rows, rx)
+function trainer.Sig(rows, rx)
     local parts = {}
     for i, r in ipairs(rows) do
         if type(r) ~= "table" then r = {} end
@@ -1426,26 +1532,26 @@ local function TrainerSig(rows, rx)
     return table.concat(parts, ",") .. "|" .. tostring(rx)
 end
 
-local function TrainerSeen()
-    if not trainerSeen then
-        trainerSeen = {}
+function trainer.SeenIndex()
+    if not trainer.seen then
+        trainer.seen = {}
         for _, e in ipairs(DB().events) do
             if type(e) == "table" and e.type == "trainer" and type(e.rows) == "table" and type(e.t) == "number" then
-                local key = tostring(e.npc) .. "|" .. TrainerSig(e.rows, e.rx)
-                if not trainerSeen[key] or trainerSeen[key] < e.t then trainerSeen[key] = e.t end
+                local key = tostring(e.npc) .. "|" .. trainer.Sig(e.rows, e.rx)
+                if not trainer.seen[key] or trainer.seen[key] < e.t then trainer.seen[key] = e.t end
             end
         end
     end
-    return trainerSeen
+    return trainer.seen
 end
 
 -- The list, read with every type filter on. -> the event, or nil (empty list, or the same list recorded this week)
-local function ReadTrainer(npc, kind)
+function trainer.Read(npc, kind)
     local rows, index = {}, {}
     for i = 1, Int((Try(GetNumTrainerServices))) or 0 do
-        if #rows >= TRAINER_ROWS then break end
+        if #rows >= K.TRAINER_ROWS then break end
         local name, status, _, lv, rank = Try(GetTrainerServiceInfo, i)
-        local st, cost = TRAINER_STATE[Plain(status)], Int((Try(GetTrainerServiceCost, i)))
+        local st, cost = K.TRAINER_STATE[Plain(status)], Int((Try(GetTrainerServiceCost, i)))
         name = Label(name, 120)
         if st and name and cost then                -- headers, and rows whose name or cost cannot be read, are left out
             local skill, skillReq = Try(GetTrainerServiceSkillReq, i)
@@ -1463,20 +1569,20 @@ local function ReadTrainer(npc, kind)
     if #rows == 0 then return nil end
     trainer.done = true
     local rx = Reaction()
-    local key, now, seen = npc .. "|" .. TrainerSig(rows, rx), time(), TrainerSeen()
-    if seen[key] and now - seen[key] < TRAINER_AGAIN then return nil end
+    local key, now, seen = npc .. "|" .. trainer.Sig(rows, rx), time(), trainer.SeenIndex()
+    if seen[key] and now - seen[key] < K.TRAINER_AGAIN then return nil end
     seen[key] = now
-    for n, row in ipairs(rows) do row.s = TrainerSpell(index[n]) end   -- only for a list that is recorded
+    for n, row in ipairs(rows) do row.s = trainer.Spell(index[n]) end   -- only for a list that is recorded
     local e = NewEvent("trainer")
     e.npc, e.kind, e.rx, e.rows = npc, kind, rx, rows
     return e
 end
 
-local function RecordTrainer()
+function trainer.Record()
     trainer.pending = false
-    if not trainer.open or trainer.done or trainer.tries >= TRAINER_TRIES or type(GetNumTrainerServices) ~= "function" then return end
+    if not trainer.open or trainer.done or trainer.tries >= K.TRAINER_TRIES or type(GetNumTrainerServices) ~= "function" then return end
     trainer.tries = trainer.tries + 1
-    local kind = TrainerKind()
+    local kind = trainer.Kind()
     if not kind then trainer.done = true; return end
     local guid = Plain(Try(UnitGUID, "npc"))
     if type(guid) ~= "string" then return end   -- the npc unit is not there yet: the next TRAINER_UPDATE tries again
@@ -1486,25 +1592,25 @@ local function RecordTrainer()
     trainer.reading = true                     -- the filter switches below fire TRAINER_UPDATE: ignored meanwhile
     local off = {}
     if type(GetTrainerServiceTypeFilter) == "function" and type(SetTrainerServiceTypeFilter) == "function" then
-        for _, f in ipairs(TRAINER_FILTERS) do
+        for _, f in ipairs(K.TRAINER_FILTERS) do
             local on = Try(GetTrainerServiceTypeFilter, f)
             if not Secret(on) and not on then off[#off + 1] = f; Try(SetTrainerServiceTypeFilter, f, true) end
         end
     end
-    local ok, e = pcall(ReadTrainer, npc, kind)
+    local ok, e = pcall(trainer.Read, npc, kind)
     for _, f in ipairs(off) do Try(SetTrainerServiceTypeFilter, f, false) end
     trainer.reading = false
     if not ok then error(e, 0) end
     if e then Add(e) end
 end
 
-local function SoonTrainer()                    -- one read about 0.5 s after the window opens (or its list arrives)
+function trainer.Soon()                    -- one read about 0.5 s after the window opens (or its list arrives)
     if trainer.pending or trainer.done or not trainer.open then return end
     trainer.pending = true
     local token = trainer.token
     local function run()
         if token ~= trainer.token then return end
-        local ok, err = pcall(RecordTrainer)
+        local ok, err = pcall(trainer.Record)
         trainer.reading = false
         local d = DB()
         if not ok and d then d.lastError = "observations trainer: " .. tostring(err) end
@@ -1525,7 +1631,7 @@ local TAXI = { AGAIN = 7 * 86400, NODES = 200, FLOWN = 30 * 86400, PICK = 10, BO
 -- pick: the destination chosen in it; flight: the flight under way; landed: a landing waiting for the next taxi window
 local taxi = { window = nil, pick = nil, flight = nil, landed = nil, seen = nil, flown = nil, hooked = false, token = 0 }
 
-local function TaxiPos(n)                       -- a node's position on the taxi map, or nil
+function taxi.Pos(n)                       -- a node's position on the taxi map, or nil
     local p = type(n) == "table" and Plain(n.position) or nil
     if type(p) ~= "table" then return nil end
     local x, y = Num(p.x), Num(p.y)
@@ -1547,7 +1653,7 @@ function taxi.Read()
         local slot, id = type(n) == "table" and Int(n.slotIndex, 1), type(n) == "table" and Int(n.nodeID, 1)
         if slot and id then
             if bySlot[slot] or ids[id] then return nil end
-            bySlot[slot], ids[id], w.pos[id] = n, true, TaxiPos(n)
+            bySlot[slot], ids[id], w.pos[id] = n, true, taxi.Pos(n)
         end
     end
     local S = Enum and Enum.FlightPathState
@@ -1578,7 +1684,7 @@ function taxi.Read()
     return w
 end
 
-local function TaxiSig(to)                      -- what makes two readings the same list: each node and its price
+function taxi.Sig(to)                      -- what makes two readings the same list: each node and its price
     local parts = {}
     for i, x in ipairs(type(to) == "table" and to or {}) do
         parts[i] = type(x) == "table" and (tostring(x.node) .. ":" .. tostring(x.cost)) or "?"
@@ -1594,7 +1700,7 @@ function taxi.Index()
         if type(e) == "table" and type(e.t) == "number" then
             local key, into
             if e.type == "taxi" then
-                key, into = tostring(e.npc) .. "|" .. tostring(e.node) .. "|" .. TaxiSig(e.to) .. "|" .. tostring(e.rx), taxi.seen
+                key, into = tostring(e.npc) .. "|" .. tostring(e.node) .. "|" .. taxi.Sig(e.to) .. "|" .. tostring(e.rx), taxi.seen
             elseif e.type == "flight" then key, into = tostring(e.from) .. ">" .. tostring(e.to), taxi.flown end
             if key and (not into[key] or into[key] < e.t) then into[key] = e.t end
         end
@@ -1615,7 +1721,7 @@ function taxi.Opened()
     taxi.window = w
     local rx = Reaction()
     taxi.Index()
-    local key, now = npc .. "|" .. w.from .. "|" .. TaxiSig(w.to) .. "|" .. tostring(rx), time()
+    local key, now = npc .. "|" .. w.from .. "|" .. taxi.Sig(w.to) .. "|" .. tostring(rx), time()
     if taxi.seen[key] and now - taxi.seen[key] < TAXI.AGAIN then return end
     taxi.seen[key] = now
     local e = NewEvent("taxi")
@@ -1717,9 +1823,9 @@ end
 -- DAYS: an entry not seen for this long is dropped on load; SESSION: the session tables below are trimmed past this many npcs
 local NPC = { AGAIN = 30, CELL_AGAIN = 600, CELLS = 40, MAX = 3000, BYTES = 500000, SPEEDS = 4, DAYS = 180, SESSION = 4000,
               INSTS = 8, LEVELS = 6, POWER_TYPES = 30 }
-local NPC_CLASS = { normal = true, elite = true, rare = true, rareelite = true, worldboss = true, trivial = true, minus = true }
-local NPC_RX = { Alliance = "rxA", Horde = "rxH" }      -- the reaction is kept per player faction
-local CT_BEAST, CT_COMPANION = 1, 12            -- UnitCreatureType ids: Beast; Non-combat Pet (someone's companion)
+K.NPC_CLASS = { normal = true, elite = true, rare = true, rareelite = true, worldboss = true, trivial = true, minus = true }
+K.NPC_RX = { Alliance = "rxA", Horde = "rxH" }      -- the reaction is kept per player faction
+K.CT_BEAST, K.CT_COMPANION = 1, 12            -- UnitCreatureType ids: Beast; Non-combat Pet (someone's companion)
 -- svc: the services an NPC was seen to offer (a set, svc = { vendor = true, ... }); INTERACTION: Enum.PlayerInteractionType
 -- names (PLAYER_INTERACTION_MANAGER_FRAME_SHOW) -> svc, under every name a client may use (a name it lacks is skipped)
 NPC.SVC = { vendor = true, repair = true, flight = true, trainer = true, bank = true, guildbank = true, inn = true, auction = true,
@@ -1838,40 +1944,40 @@ end
 -- The subtitle under an NPC's name ("Journeyman Tailor") from its tooltip, only when the lines prove it is one: line 1
 -- is the unit's own name, line 3 is the level line and line 2 is not. Never a title that names an owner ("X's Pet",
 -- "X's Companion"), anything with the player's own name, "'s", markup or more than 80 bytes. nil when unsure.
-local LEVEL_FORMATS = { "TOOLTIP_UNIT_LEVEL", "TOOLTIP_UNIT_LEVEL_TYPE", "TOOLTIP_UNIT_LEVEL_CLASS", "TOOLTIP_UNIT_LEVEL_RACE_CLASS",
+K.LEVEL_FORMATS = { "TOOLTIP_UNIT_LEVEL", "TOOLTIP_UNIT_LEVEL_TYPE", "TOOLTIP_UNIT_LEVEL_CLASS", "TOOLTIP_UNIT_LEVEL_RACE_CLASS",
                         "TOOLTIP_UNIT_LEVEL_CLASS_TYPE", "TOOLTIP_UNIT_LEVEL_RACE_CLASS_TYPE", "UNIT_LEVEL_TEMPLATE",
                         "UNIT_TYPE_LEVEL_TEMPLATE", "UNIT_TYPE_PLUS_LEVEL_TEMPLATE", "UNIT_PLUS_LEVEL_TEMPLATE",
                         "UNIT_TYPE_LETHAL_LEVEL_TEMPLATE", "UNIT_LETHAL_LEVEL_TEMPLATE" }
-local OWNED_FORMATS = { "UNITNAME_TITLE_PET", "UNITNAME_TITLE_COMPANION", "UNITNAME_TITLE_MINION", "UNITNAME_TITLE_GUARDIAN",
+K.OWNED_FORMATS = { "UNITNAME_TITLE_PET", "UNITNAME_TITLE_COMPANION", "UNITNAME_TITLE_MINION", "UNITNAME_TITLE_GUARDIAN",
                         "UNITNAME_TITLE_CREATION", "UNITNAME_TITLE_CHARM", "UNITNAME_TITLE_SQUIRE", "UNITNAME_TITLE_OPPONENT" }
-for i = 1, 20 do OWNED_FORMATS[#OWNED_FORMATS + 1] = "UNITNAME_SUMMON_TITLE" .. i end
-local tipPatterns                               -- { level = { ... }, owned = { ... } }, from the client's own strings
+for i = 1, 20 do K.OWNED_FORMATS[#K.OWNED_FORMATS + 1] = "UNITNAME_SUMMON_TITLE" .. i end
+tip.patterns = nil                               -- { level = { ... }, owned = { ... } }, from the client's own strings
 
-local function TipPatterns()
-    if tipPatterns then return tipPatterns end
-    tipPatterns = { level = {}, owned = {} }
-    for kind, names in pairs({ level = LEVEL_FORMATS, owned = OWNED_FORMATS }) do
+function tip.Patterns()
+    if tip.patterns then return tip.patterns end
+    tip.patterns = { level = {}, owned = {} }
+    for kind, names in pairs({ level = K.LEVEL_FORMATS, owned = K.OWNED_FORMATS }) do
         for _, name in ipairs(names) do
             local f = Plain(_G[name])
-            if type(f) == "string" and f ~= "" then tipPatterns[kind][#tipPatterns[kind] + 1] = FormatPattern(f) end
+            if type(f) == "string" and f ~= "" then tip.patterns[kind][#tip.patterns[kind] + 1] = roll.FormatPattern(f) end
         end
     end
     local word = Plain(_G.LEVEL)
-    tipPatterns.word = (type(word) == "string" and word ~= "" and word or "Level") .. " "
-    return tipPatterns
+    tip.patterns.word = (type(word) == "string" and word ~= "" and word or "Level") .. " "
+    return tip.patterns
 end
 
-local function Matches(text, list)
+function tip.Matches(text, list)
     for _, p in ipairs(list) do if text:find(p) then return true end end
     return false
 end
 
-local function LevelLine(text)
-    local p = TipPatterns()
-    return Matches(text, p.level) or text:sub(1, #p.word) == p.word
+function tip.LevelLine(text)
+    local p = tip.Patterns()
+    return tip.Matches(text, p.level) or text:sub(1, #p.word) == p.word
 end
 
-local function TipLine(lines, i)                -- the line's text, or nil; and true when the client kept it secret
+function tip.Line(lines, i)                -- the line's text, or nil; and true when the client kept it secret
     local line = lines[i]
     if Secret(line) then return nil, true end
     local text = type(line) == "table" and line.leftText or nil
@@ -1882,15 +1988,15 @@ end
 -- -> the subtitle or nil, and true when a secret value stood in the way (so it is worth asking again later)
 -- An NPC's own text (its name, its subtitle), or nil: never over 80 bytes, "'s ", an owner title, a GUID shape, the
 -- recording character's given name or markup
-local function NpcText(text)
-    if type(text) ~= "string" or #text > 80 or text:find("'s ", 1, true) or Matches(text, TipPatterns().owned) then return nil end
+function tip.NpcText(text)
+    if type(text) ~= "string" or #text > 80 or text:find("'s ", 1, true) or tip.Matches(text, tip.Patterns().owned) then return nil end
     if text:find("%a+%-%d+%-%d+") then return nil end               -- shaped like a GUID
     local given = Me()
     if given and text:find(given, 1, true) then return nil end
     return Label(text, 80)
 end
 
-local function Subtitle(unit)
+function tip.Subtitle(unit)
     local TI = C_TooltipInfo
     if not (TI and type(TI.GetUnit) == "function") then return nil end
     local data = Try(TI.GetUnit, unit)
@@ -1899,13 +2005,13 @@ local function Subtitle(unit)
     if type(lines) ~= "table" then return nil end
     local name = Try(UnitName, unit)
     if Secret(name) then return nil, true end
-    local first, s1 = TipLine(lines, 1)
-    local second, s2 = TipLine(lines, 2)
-    local third, s3 = TipLine(lines, 3)
+    local first, s1 = tip.Line(lines, 1)
+    local second, s2 = tip.Line(lines, 2)
+    local third, s3 = tip.Line(lines, 3)
     if s1 or s2 or s3 then return nil, true end
     if not (type(name) == "string" and first == name and second and third) then return nil end
-    if LevelLine(second) or not LevelLine(third) then return nil end
-    return NpcText(second:match("^<(.+)>$") or second)
+    if tip.LevelLine(second) or not tip.LevelLine(third) then return nil end
+    return tip.NpcText(second:match("^<(.+)>$") or second)
 end
 
 -- The attack speed seen most often (on a tie, the one that got there first), from at most 4 counted values (spds)
@@ -2073,7 +2179,7 @@ Sighting = function(unit, open, svc)
     if not (inside or (w.uiMap and w.x and w.y)) then return end   -- no position and no instance
     local ctName, ctId = Try(UnitCreatureType, unit)
     ctId, ctName = Int(ctId, 1), Label(ctName, 40)
-    if ctId == CT_COMPANION then return end
+    if ctId == K.CT_COMPANION then return end
     if near == nil then near = Near(unit) end
     npcSeen.near[npc] = near
     NpcIndex(d)
@@ -2081,7 +2187,7 @@ Sighting = function(unit, open, svc)
     local n = d.npcs[npc]
     if not n then n = {}; d.npcs[npc] = n; npcSeen.count = npcSeen.count + 1 end
     local cls = Plain(Try(UnitClassification, unit))
-    cls = type(cls) == "string" and NPC_CLASS[cls] and cls or nil
+    cls = type(cls) == "string" and K.NPC_CLASS[cls] and cls or nil
     if cls then n.cls = cls end
     local level = Num(Try(UnitLevel, unit))
     if level and level >= 1 and level <= 255 and level == math.floor(level) then
@@ -2102,24 +2208,24 @@ Sighting = function(unit, open, svc)
     local name = Plain(Try(UnitName, unit))
     local unknown = Plain(UNKNOWNOBJECT)
     if type(name) == "string" and name ~= (type(unknown) == "string" and unknown or "Unknown") then
-        name = NpcText(name)
+        name = tip.NpcText(name)
         if name then n.name = name end
     end
     -- alive and out of combat (a plain no to both): a neutral mob reads hostile once fought, and so does its corpse
     local calm = False(UnitIsDead, unit) and False(UnitAffectingCombat, unit)
     if calm then
         local faction = Plain(Try(UnitFactionGroup, "player"))
-        local side, rx = type(faction) == "string" and NPC_RX[faction], Int(Try(UnitReaction, unit, "player"), 1)
+        local side, rx = type(faction) == "string" and K.NPC_RX[faction], Int(Try(UnitReaction, unit, "player"), 1)
         if side and rx and rx <= 8 then n[side] = rx end
     end
     -- the tooltip once a session per npc until it gives a subtitle; not while the player fights, and again later when a
     -- secret value was in the way
     if n.sub == nil and not npcSeen.asked[npc] and False(UnitAffectingCombat, "player") then
-        local sub, secret = Subtitle(unit)
+        local sub, secret = tip.Subtitle(unit)
         if not secret then npcSeen.asked[npc] = true end
         n.sub = sub
     end
-    if calm and (ctId == CT_BEAST or (not ctId and ctName == "Beast")) then
+    if calm and (ctId == K.CT_BEAST or (not ctId and ctName == "Beast")) then
         local mh = Num((Try(UnitAttackSpeed, unit)))
         local v = mh and math.floor(mh * 100 + 0.5)
         if v and v >= 10 and v <= 2000 then Speed(n, v) end
@@ -2183,8 +2289,8 @@ function gameText.AddRoster(names)
     return true
 end
 
-local NAME_WORD = "()(%a[%a']*)"
-local I_WORD = { I = true, ["I'd"] = true, ["I'll"] = true, ["I'm"] = true, ["I've"] = true }
+K.NAME_WORD = "()(%a[%a']*)"
+K.I_WORD = { I = true, ["I'd"] = true, ["I'll"] = true, ["I'm"] = true, ["I've"] = true }
 
 function gameText.SentenceStart(text, at)
     local before = text:sub(1, at - 1)
@@ -2193,7 +2299,7 @@ end
 
 function gameText.HasMidSentenceCapital(text)
     text = text:gsub("%$N%f[%A]", "@")
-    for at, word in text:gmatch(NAME_WORD) do
+    for at, word in text:gmatch(K.NAME_WORD) do
         if word:find("%u") and not gameText.SentenceStart(text, at) then return true end
     end
     return false
@@ -2205,7 +2311,7 @@ function gameText.ContextWords(speaker)
     local name = Label(Try(UnitName, speaker), 200)
     local words = {}
     for _, label in ipairs({ zone or "", subzone or "", name or "" }) do
-        for _, word in gameText.Punctuation(label):gmatch(NAME_WORD) do
+        for _, word in gameText.Punctuation(label):gmatch(K.NAME_WORD) do
             words[word:lower():gsub("'+$", "")] = true
         end
     end
@@ -2218,9 +2324,9 @@ function gameText.HasUnknownName(text, speaker, strict)
     if text:find("[\128-\255]") then return true end
     local context
     text = text:gsub("%$N%f[%A]", "@")
-    for at, token in text:gmatch(NAME_WORD) do
+    for at, token in text:gmatch(K.NAME_WORD) do
         local word = token:gsub("'+$", "")
-        if word:find("%u") and not I_WORD[word] then
+        if word:find("%u") and not K.I_WORD[word] then
             if strict then return true end
             local initial = gameText.SentenceStart(text, at)
             local common = gameText.openers[word]
@@ -2254,7 +2360,7 @@ function line.Text(kind, text, recipient, guid)
         or Plain(Try(UnitIsPlayer, speaker)) ~= false or Plain(Try(UnitPlayerControlled, speaker)) ~= false then return end
     local _, rawType = Try(UnitCreatureType, speaker)
     local ct = Int(rawType, 1)
-    if not ct or ct == CT_COMPANION then return end
+    if not ct or ct == K.CT_COMPANION then return end
     text = gameText.PlainText(text)
     if not text then return end
     local names = line.Names(recipient, gameText.HasMidSentenceCapital(gameText.Punctuation(text)))
@@ -2262,7 +2368,7 @@ function line.Text(kind, text, recipient, guid)
     if not text then return end
     text = gameText.PlainText(gameText.Punctuation(text))
     if not text or gameText.HasUnknownName(text, speaker, kind ~= "say" and kind ~= "yell") then return end
-    return Cut(text, TEXT_MAX.line)
+    return Cut(text, K.TEXT_MAX.line)
 end
 
 function line.Record(kind, text, recipient, guid)
@@ -2307,8 +2413,8 @@ function qx.Amend(e, fields)                    -- add fields to an event alread
         if list[i] == e then
             local was = Size(e)
             for k, v in pairs(fields) do e[k] = v end
-            bytes = bytes + Size(e) - was
-            if bytes > MAX_BYTES then Prune(d, true) end
+            if bytes then bytes = bytes + Size(e) - was else Prune(d) end
+            if bytes > K.MAX_BYTES then Prune(d, true) end
             return true
         end
     end
@@ -2457,7 +2563,7 @@ end
 qx.CHOOSE, qx.SPELLS, qx.CURRENCIES, qx.SKILL_PTS, qx.ID_MAX = 10, 8, 8, 1000, 2147483647
 function qx.Id(v) v = Int(v, 1); if v and v <= qx.ID_MAX then return v end end
 function qx.Rewards(quest)
-    local r = { items = RewardItems("reward", (Try(GetNumQuestRewards))) }
+    local r = { items = qx.RewardItems("reward", (Try(GetNumQuestRewards))) }
     local slots, choose = {}, {}
     for i = 1, Int((Try(GetNumQuestChoices))) or 0 do
         local link = Plain(Try(GetQuestItemLink, "choice", i))
@@ -2524,13 +2630,13 @@ qx.REREAD = 4
 function qx.Count(r) return type(r) == "table" and #(r.items or {}) + #(r.choose or {}) or 0 end
 function qx.Reread()
     local w = qx.window
-    if not w or (w ~= detail and w ~= turnin) then qx.window = nil; return end
+    if not w or (w ~= qx.detail and w ~= qx.turnin) then qx.window = nil; return end
     local quest = Int(Try(GetQuestID), 1)
     if not (quest and quest == w.quest) or (w.rereads or 0) >= qx.REREAD then return end
     w.rereads = (w.rereads or 0) + 1
     local ok, r, slots = pcall(qx.Rewards, quest)
     if not (ok and type(r) == "table" and type(slots) == "table") or qx.Count(r) < qx.Count(w.rewards) then return end
-    if w == detail then
+    if w == qx.detail then
         if qx.Listed(r) then w.rewards = r end
     else
         w.items, w.choices, w.rewards, w.xp = r.items, slots, r, r.xp
@@ -2897,7 +3003,7 @@ function credit.Loot(text)                      -- CHAT_MSG_LOOT: only this play
         credit.patterns = {}
         for _, f in ipairs(credit.LOOT) do
             local fmt = _G[f[1]]
-            credit.patterns[#credit.patterns + 1] = FormatPattern(type(fmt) == "string" and fmt ~= "" and fmt or f[2])
+            credit.patterns[#credit.patterns + 1] = roll.FormatPattern(type(fmt) == "string" and fmt ~= "" and fmt or f[2])
         end
     end
     for _, p in ipairs(credit.patterns) do      -- the link is one of the (at most two) captures; no table per line
@@ -3099,13 +3205,13 @@ function kr.Patterns()
         local fmt = _G[f[1]]
         if type(fmt) ~= "string" or not fmt:find("%%%d*%$?s") or not fmt:find("%%%d*%$?d") then fmt = f[2] end
         local numFirst = fmt:find("%%%d*%$?d") < fmt:find("%%%d*%$?s")   -- a translation may name the amount first
-        kr.patterns[#kr.patterns + 1] = { FormatPattern(fmt), f[3], numFirst }
+        kr.patterns[#kr.patterns + 1] = { roll.FormatPattern(fmt), f[3], numFirst }
     end
     return kr.patterns
 end
 
 function kr.Quest(at)                           -- a quest's reputation could be the one in the message
-    if qx.window and qx.window == turnin and qx.rewardAt and Now() - qx.rewardAt < qx.STALE then return true end
+    if qx.window and qx.window == qx.turnin and qx.rewardAt and Now() - qx.rewardAt < qx.STALE then return true end
     return (qx.turnedAt and math.abs(at - qx.turnedAt) <= kr.QUEST) or (qx.rewardAt and math.abs(at - qx.rewardAt) <= kr.QUEST)
         or false
 end
@@ -3169,13 +3275,13 @@ end
 
 function handlers.LOOT_READY() flag.Window(true); qx.Spoil(); RecordLoot(true) end
 function handlers.LOOT_OPENED() flag.Window(true); qx.Spoil(); RecordLoot(false) end
-function handlers.LOOT_CLOSED() flag.Window(false); lootDone = false; de.Closed() end
+function handlers.LOOT_CLOSED() flag.Window(false); st.lootDone = false; de.Closed() end
 function handlers.UNIT_LOOT(guid, has) flag.Changed(guid, has) end
 function handlers.LOOT_ROLLS_COMPLETE(handle) flag.Done(handle) end
 local function Cast(unit, _, spellId)
     if unit ~= "player" then return end
     local kind = GatherKind(spellId)
-    if kind then lastCast.kind, lastCast.at = kind, Now() end
+    if kind then st.lastCast.kind, st.lastCast.at = kind, Now() end
 end
 local function Began(unit, castGUID, spellId)
     Cast(unit, castGUID, spellId)
@@ -3196,7 +3302,7 @@ handlers.SPELLS_CHANGED = handlers.PET_BAR_UPDATE
 local function Engaged(reset)
     for i = 1, 5 do
         local what, id = FromGuid(Plain(Try(UnitGUID, "boss" .. i)))
-        if what == "npc" then bossNpcs[id] = true end
+        if what == "npc" then st.bossNpcs[id] = true end
     end
     Pulled(reset)
 end
@@ -3220,15 +3326,15 @@ function handlers.START_LOOT_ROLL(rollID, _, ...)
     local _, _, count = Try(GetLootRollItemInfo, rollID)
     local handle = Int(Plain((...)))            -- lootHandle: the loot history's key for this roll, and what its end names
     flag.Roll(handle)
-    pendingRolls[#pendingRolls + 1] = { id = id, n = Int(count, 1) or 1, link = ShortLink(link), guid = GuidIn(...), handle = handle }
-    rollToken = rollToken + 1
-    local token = rollToken
+    st.pendingRolls[#st.pendingRolls + 1] = { id = id, n = Int(count, 1) or 1, link = ShortLink(link), guid = GuidIn(...), handle = handle }
+    st.rollToken = st.rollToken + 1
+    local token = st.rollToken
     if C_Timer and C_Timer.After then
-        C_Timer.After(ROLL_SETTLE, function() if token == rollToken then SafeFlushRolls() end end)
+        C_Timer.After(K.ROLL_SETTLE, function() if token == st.rollToken then SafeFlushRolls() end end)
     else FlushRolls() end
 end
 
-function handlers.CHAT_MSG_LOOT(text) text = Plain(text); Won(text); credit.Loot(text) end
+function handlers.CHAT_MSG_LOOT(text) text = Plain(text); roll.Won(text); credit.Loot(text) end
 function handlers.UNIT_HEALTH(unit)
     local dead = type(unit) == "string" and unit ~= "player" and Plain(Try(UnitIsDead, unit)) == true   -- read once
     if dead then credit.Died(unit) end
@@ -3260,29 +3366,29 @@ function handlers.QUEST_DETAIL(startItem)       -- (questStartItemID): the item 
     QuestGiverSeen()
     pcall(credit.Talked)
     local what, id = Giver("questnpc", "npc")
-    detail = { quest = Int(Try(GetQuestID), 1), what = what, id = id, at = time(), startItem = Int(startItem, 1),
-               text = QuestText({ title = GetTitleText, details = GetQuestText, objectives = GetObjectiveText }) }
-    if detail.quest then                        -- the offer's rewards, only for a window that names its quest
-        local ok, r = pcall(qx.Rewards, detail.quest)
-        if ok and qx.Listed(r) then detail.rewards = r end
+    qx.detail = { quest = Int(Try(GetQuestID), 1), what = what, id = id, at = time(), startItem = Int(startItem, 1),
+               text = qx.QuestText({ title = GetTitleText, details = GetQuestText, objectives = GetObjectiveText }) }
+    if qx.detail.quest then                        -- the offer's rewards, only for a window that names its quest
+        local ok, r = pcall(qx.Rewards, qx.detail.quest)
+        if ok and qx.Listed(r) then qx.detail.rewards = r end
     end
-    qx.window = detail
+    qx.window = qx.detail
 end
 function handlers.QUEST_ACCEPTED(...)
-    local quest = QuestId(...)
+    local quest = qx.QuestId(...)
     if not quest then return end
     local e = NewEvent("quest")
     e.act, e.quest = "accept", quest
-    local p = detail
+    local p = qx.detail
     if p and p.what and (p.quest == quest or (not p.quest and time() - p.at <= 60)) then e[p.what] = p.id end
     if p and p.quest == quest then                                           -- only a sure match
         e.startItem = p.startItem
         e.rewards = p.rewards
     end
     if qx.window == p then qx.window = nil end
-    detail = nil
+    qx.detail = nil
     local ok, found = pcall(qx.Facts, quest, e)
-    if p and p.quest == quest and p.text and WantsText(e, p.text) then e.text = p.text end
+    if p and p.quest == quest and p.text and qx.WantsText(e, p.text) then e.text = p.text end
     Add(e)
     if ok and not found then                    -- not in the log yet: once more a second later, added to the saved event
         qx.Later(function() local f = {}; if qx.Facts(quest, f) and next(f) then qx.Amend(e, f) end end)
@@ -3307,8 +3413,8 @@ function handlers.QUEST_REMOVED(quest)
     if quest then qx.waiting[quest] = nil end
 end
 function handlers.QUEST_PROGRESS()
-    local text = QuestText({ progress = GetProgressText })
-    progress = { quest = Int(Try(GetQuestID), 1), text = text and text.progress }
+    local text = qx.QuestText({ progress = GetProgressText })
+    qx.progress = { quest = Int(Try(GetQuestID), 1), text = text and text.progress }
     qx.window = nil                             -- another window of the quest frame: nothing to read again
 end
 function handlers.QUEST_COMPLETE()
@@ -3317,12 +3423,12 @@ function handlers.QUEST_COMPLETE()
     local quest = Int(Try(GetQuestID), 1)
     local ok, r, slots = pcall(qx.Rewards, quest)
     if not ok or type(r) ~= "table" then r, slots = { items = {} }, {} end
-    turnin = { quest = quest, what = what, id = id, items = r.items, choices = slots, rewards = r,
-               text = quest and QuestText({ title = GetTitleText, completion = GetRewardText }) }
-    if turnin.text and progress and progress.quest == quest then turnin.text.progress = progress.text end
-    turnin.xp = quest and r.xp
-    qx.window, qx.rewardAt = turnin, Now()
-    HookReward()
+    qx.turnin = { quest = quest, what = what, id = id, items = r.items, choices = slots, rewards = r,
+               text = quest and qx.QuestText({ title = GetTitleText, completion = GetRewardText }) }
+    if qx.turnin.text and qx.progress and qx.progress.quest == quest then qx.turnin.text.progress = qx.progress.text end
+    qx.turnin.xp = quest and r.xp
+    qx.window, qx.rewardAt = qx.turnin, Now()
+    qx.HookReward()
     qx.Watch(quest)
 end
 -- A reward item the client had not loaded when the window opened has no link yet, so the read skipped it; the client
@@ -3335,24 +3441,24 @@ function handlers.QUEST_TURNED_IN(questId)        -- (questId, xp, money): the m
     questId = Int(questId, 1)
     if questId then
         qx.waiting[questId] = nil
-        TurnedIn(questId)
+        qx.Turned(questId)
     end
 end
 -- what could move a reputation besides the turn-in being watched
 function handlers.PLAYER_REGEN_DISABLED() qx.Spoil() end
 
 function handlers.MERCHANT_SHOW()
-    merchantOpen = true
-    if C_Timer and C_Timer.After then C_Timer.After(0.5, function() pcall(RecordVendor) end) else RecordVendor() end
+    vendor.open = true
+    if C_Timer and C_Timer.After then C_Timer.After(0.5, function() pcall(vendor.Record) end) else vendor.Record() end
 end
-function handlers.MERCHANT_CLOSED() merchantOpen = false end
+function handlers.MERCHANT_CLOSED() vendor.open = false end
 
 function handlers.TRAINER_SHOW()
     trainer.open, trainer.done, trainer.pending, trainer.tries, trainer.token = true, false, false, 0, trainer.token + 1
-    SoonTrainer()
+    trainer.Soon()
 end
 -- the list arriving after the window opened (read again while it was empty); also our own filter switches, ignored
-function handlers.TRAINER_UPDATE() if not trainer.reading then SoonTrainer() end end
+function handlers.TRAINER_UPDATE() if not trainer.reading then trainer.Soon() end end
 function handlers.TRAINER_CLOSED() trainer.open = false end
 
 -- flight masters: the window is read when it opens; TakeTaxiNode (hooked, after the game ran it) names the destination;
@@ -3405,21 +3511,21 @@ local RECORDING = { "LOOT_READY", "LOOT_OPENED", "LOOT_CLOSED",
                     "UNIT_SPELLCAST_CHANNEL_STOP", "CHAT_MSG_COMBAT_FACTION_CHANGE", "PLAYER_ENTERING_WORLD" }
 
 local ev = CreateFrame("Frame")
-local hookedBags = false
+st.hookedBags = false
 
 local function Enable()
     flag.Reset()
     for _, e in ipairs(RECORDING) do
         local ok, err = pcall(ev.RegisterEvent, ev, e)   -- an event this client lacks is simply skipped
-        if e == "QUEST_TURNED_IN" then haveTurnedInEvent = ok and err ~= false end
+        if e == "QUEST_TURNED_IN" then qx.haveTurnedInEvent = ok and err ~= false end
     end
     for e in pairs(line.kinds) do pcall(ev.RegisterEvent, ev, e) end
-    if not hookedBags and type(hooksecurefunc) == "function" and C_Container and type(C_Container.UseContainerItem) == "function" then
-        hookedBags = pcall(hooksecurefunc, C_Container, "UseContainerItem", function(bag, slot)
+    if not st.hookedBags and type(hooksecurefunc) == "function" and C_Container and type(C_Container.UseContainerItem) == "function" then
+        st.hookedBags = pcall(hooksecurefunc, C_Container, "UseContainerItem", function(bag, slot)
             bag, slot = Plain(bag), Int(slot, 1)
             local info = type(bag) == "number" and slot and Plain(Try(C_Container.GetContainerItemInfo, bag, slot))
             local id = type(info) == "table" and gameText.Id(info.itemID)
-            if id then lastUsedItem.id, lastUsedItem.at = id, Now() end
+            if id then st.lastUsedItem.id, st.lastUsedItem.at = id, Now() end
             de.Aim(id)
             pcall(gameText.BookUse, id, info)
         end)
@@ -3442,9 +3548,9 @@ local function Disable()
     for e in pairs(line.kinds) do pcall(ev.UnregisterEvent, ev, e) end
     line.raw, line.count = {}, 0
     line.dropped = { ring = { next = 1, keys = {} }, seen = {} }
-    lootDone, detail, turnin, progress, merchantOpen = false, nil, nil, nil, false
+    st.lootDone, qx.detail, qx.turnin, qx.progress, vendor.open = false, nil, nil, nil, false
     trainer.open, trainer.token = false, trainer.token + 1   -- a read still waiting is dropped
-    pendingRolls, rollToken = {}, rollToken + 1          -- a burst still settling is dropped
+    st.pendingRolls, st.rollToken = {}, st.rollToken + 1          -- a burst still settling is dropped
     flag.Reset()
     taxi.Reset()
     gameText.mail, gameText.book, gameText.bookUse = false, nil, nil
@@ -3468,12 +3574,18 @@ function handlers.ADDON_LOADED(name)
     local d = DB(true)                          -- start recording on load, without requiring a command
     if not d then return end
     d.addon = AddonVersion() or d.addon
-    Prune(d)
+    DropOld(d)                                  -- bytes: counted when first needed, or by the Prune below
+    pcall(pack.Run, d)
     PruneNpcs(d)
+    -- the events' sizes (the ~2 MB cap) are counted a little after the loading screen, not in it
+    local function Later() local now = DB(); if now and not bytes then Prune(now) end end
+    if C_Timer and C_Timer.After then C_Timer.After(12, Later) else Later() end
     if d.on and d.agreed then Enable() end
 end
 
 pcall(ev.RegisterEvent, ev, "ADDON_LOADED")
+pcall(ev.RegisterEvent, ev, "PLAYER_LOGOUT")
+function handlers.PLAYER_LOGOUT() pack.Run(KutzInventoryObsDB) end   -- also while off: the saved events are packed
 ev:SetScript("OnEvent", function(_, event, ...)
     local h = handlers[event]
     if not h then return end
@@ -3482,7 +3594,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
         if type(unit) ~= "string" or unit == "player" or unit == "pet" or unit:find("^party") or unit:find("^raid") then return end
     end
     local d = DB()
-    if event ~= "ADDON_LOADED" and not (d and d.on and d.agreed) then return end
+    if event ~= "ADDON_LOADED" and event ~= "PLAYER_LOGOUT" and not (d and d.on and d.agreed) then return end
     local ok, err = pcall(h, ...)
     if not ok and d then d.lastError = "observations " .. event .. ": " .. tostring(err) end
 end)

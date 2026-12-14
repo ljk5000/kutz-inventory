@@ -2184,6 +2184,30 @@ do
   print("OK   at most 5000 events, 30 days and ~2 MB; the oldest go first; a saved 'on' survives a reload")
 end
 
+-- 9b) at rest (logout; ADDON_LOADED for an older save): each different who once in whoPool, where as one string;
+--     a packed event counts as the tables it stands for, so the caps do not move
+do
+  local h = fresh(); h.on()
+  for i = 1, 3 do h.s.units.target = nil; h.loot({ item(i, 1, { "Creature-0-1-0-1-" .. i .. "-" .. string.format("%X", i), 1 }) }) end
+  local d, sizes = h.db(), {}
+  for i, e in ipairs(d.events) do sizes[i] = h.ns.ObsSize(e) end
+  local who = dump(d.events[1].who)
+  h.event("PLAYER_LOGOUT")
+  assert(#d.whoPool == 1 and dump(d.whoPool[1]) == who and d.events[1].who == 1 and d.events[3].who == 1, "one character, one pooled who: " .. dump(d.whoPool))
+  assert(d.events[1].where == "0|1429|||0.4123|0.6543", "where packed: " .. tostring(d.events[1].where))
+  for i, e in ipairs(d.events) do assert(h.ns.ObsSize(e) == sizes[i], "a packed event's size: " .. h.ns.ObsSize(e) .. " vs " .. sizes[i]) end
+  d.events[1].who, d.events[1].where = { level = 60, class = 4, faction = "Alliance", name = "Tester" }, { map = 409, itype = "raid", difficulty = 9 }
+  d.events[2].where = { map = 1, zone = "Elwynn" }                              -- not a where this addon writes: stays a table
+  local g = fresh({ db = d })                                                   -- the next load (an older save's shapes too)
+  assert(#d.whoPool == 2 and d.events[1].who == 1 and d.events[3].who == 2 and d.events[1].where == "409||raid|9||", dump(d.whoPool))
+  assert(type(d.events[2].where) == "table", "an unknown where key stays a table")
+  g.loot({ item(7, 1, { MOB, 1 }) })
+  assert(type(g.events()[4].who) == "table" and type(g.events()[4].where) == "table", "this session's events stay tables")
+  g.event("PLAYER_LOGOUT")
+  assert(#d.whoPool == 2 and g.events()[4].who == 2, "the pool is rebuilt at logout: " .. dump(d.whoPool))
+  print("OK   at rest: who pooled, where packed, sizes unchanged")
+end
+
 -- 11) rolls: a corpse's Need / Greed list, also when another player opened it; the boss from ENCOUNTER_END; no double
 --     counting with a loot window of ours; "You won" only as a flag on the item
 do
