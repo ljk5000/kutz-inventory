@@ -752,6 +752,57 @@ do
   print("OK   recipes not learned yet: saved once per account file, each list still exact (differing records spelled out), undone = the original")
 end
 
+-- 1.26.0: unlearned recipes' reagents at rest. One string per list where it says exactly what the list says; readers
+-- get the list of tables; a rescan of the same recipe keeps the packed shared record; undone it is the original.
+do
+  local S = fresh().S
+  local function rec(id, reagents) return { recipeID = id, name = "Recipe " .. id, outputItemID = id + 1000, reagents = reagents } end
+  local full = { { itemID = 2589, quantity = 2, name = "Linen Cloth", required = true }, { itemID = 2320, quantity = 1 },
+                 { currencyID = 1792, quantity = 30, name = "Honor" },
+                 { itemID = 190320, quantity = 3, name = "Ore", alternatives = { 190320, 190321 }, slot = "Ore" } }
+  local odd = {
+    { { itemID = 1, quantity = 1, name = "" } },                                   -- an empty name is not "no name"
+    { { itemID = 1, quantity = 1, name = "a" .. string.char(30) .. "b" } },        -- a separator inside
+    { { itemID = 1, quantity = 1.5 } }, { { itemID = 1, quantity = -1 } }, { { itemID = 2 ^ 31, quantity = 1 } },
+    { { itemID = 1, quantity = 1, required = false } },                            -- false is not "nothing"
+    { { itemID = 1, quantity = 1, alternatives = {} } },                           -- an empty list is not "none"
+    { { itemID = 1, quantity = 1, alternatives = { 5, "x" } } },
+    { { itemID = 1, quantity = 1, odd = 1 } },                                     -- a field the string has no place for
+    {}, { [1] = { itemID = 1 }, [3] = { itemID = 2 } }, { "junk" },
+  }
+  local db = { recipeBook = { [1] = rec(1, deep(full)) }, chars = { ["A-R"] = { recipes = { T = { unlearnedIds = { 1 } } } } } }
+  local book = db.chars["A-R"].recipes.T
+  for i, list in ipairs(odd) do db.recipeBook[100 + i] = rec(100 + i, deep(list)); book.unlearnedIds[#book.unlearnedIds + 1] = 100 + i end
+  book.unlearnedIds[#book.unlearnedIds + 1] = rec(1, { { itemID = 2589, quantity = 3, name = "Linen Cloth" } })   -- a record kept whole
+  local before, was = deep(db), deep(S.Unlearned(db, book))
+  assert(S.PackReagents(db) == 2, "the full list and the whole record's list pack")
+  local whole = book.unlearnedIds[#book.unlearnedIds]
+  assert(type(db.recipeBook[1].reagents) == "string" and type(whole.reagents) == "string")
+  for i = 1, #odd do assert(type(db.recipeBook[100 + i].reagents) == "table", "odd list " .. i .. " stays a table") end
+  assert(S.PackReagents(db) == 0, "nothing packs twice")
+  assert(equal(S.Unlearned(db, book), was), "readers see the same records: " .. dump(S.Unlearned(db, book)[1]))
+  assert(type(db.recipeBook[1].reagents) == "string", "reading leaves the saved record packed")
+  local undone = deep(db)
+  for id, u in pairs(undone.recipeBook) do undone.recipeBook[id] = S.WholeRecipe(u) end
+  local list = undone.chars["A-R"].recipes.T.unlearnedIds
+  for i, u in ipairs(list) do list[i] = S.WholeRecipe(u) end
+  assert(equal(undone, before), "undone it is the original")
+  -- another character reads the same recipe: the packed shared record stays, nothing is spelled out
+  local ids = S.Share(db, { rec(1, deep(full)) })
+  assert(ids[1] == 1 and book.unlearnedIds[1] == 1 and type(db.recipeBook[1].reagents) == "string", "the same recipe read again changes nothing")
+  -- a reading that differs: the old record is spelled out (still packed) in the list that meant it
+  ids = S.Share(db, { rec(1, { { itemID = 9, quantity = 1 } }) })
+  assert(ids[1] == 1 and type(book.unlearnedIds[1]) == "table" and type(book.unlearnedIds[1].reagents) == "string"
+         and db.recipeBook[1].reagents[1].itemID == 9, "a newer reading is shared; the old list keeps what it said")
+  assert(equal(S.Unlearned(db, book), was), "the first character's list still says the same")
+  local packed = { recipeBook = { [1] = rec(1, deep(full)) } }
+  S.PackReagents(packed)
+  assert(S.SameRecipe(rec(1, deep(full)), packed.recipeBook[1]) and S.SameRecipe(packed.recipeBook[1], rec(1, deep(full)))
+         and not S.SameRecipe(packed.recipeBook[1], rec(1, { { itemID = 1 } })) and not S.SameRecipe(packed.recipeBook[1], rec(2, deep(full))))
+  assert(S.PackReagents(nil) == 0 and S.PackReagents({}) == 0 and S.WholeRecipe("junk") == "junk")
+  print("OK   unlearned recipes' reagents at rest: packed where exact (odd lists stay tables), readers see tables, a rescan keeps the shared record, undone = the original")
+end
+
 -- 1.25.0: learned recipes at rest. Rows beside one schematic per recipe; whole records where a row cannot say exactly
 -- the same; the logged-in character's books whole again; readers see the schematic.
 do

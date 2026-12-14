@@ -447,6 +447,7 @@ if (downText.includes(TOKEN)) fail("the token was printed on a network error");
     if (before.whoPool !== 0 || after.whoPool < 20) fail("drop-tracking events were not pooled at rest: " + JSON.stringify(after));
     if (before.lootPacked !== 0 || after.lootPacked < 700 || after.lootTables !== 7) fail("loot lists and sources were not packed at rest (7 odd ones stay tables): " + JSON.stringify(after));
     if (before.listsPacked !== 0 || after.listsPacked < 70 || after.listsTables !== 6) fail("vendor items and trainer rows were not packed at rest (6 odd ones stay tables): " + JSON.stringify(after));
+    if (before.reagentsPacked !== 0 || after.reagentsPacked < 300 || after.reagentsTables < 8) fail("unlearned recipes' reagents were not packed at rest (8 odd lists stay tables): " + JSON.stringify(after));
     if (before.wholeLists !== 6 || after.wholeLists !== 0 || after.learnedRows < 700 || after.learnedWhole !== 7 || after.schematics < 500) {
         fail("learned recipes were not shared at rest (7 odd records stay whole): " + JSON.stringify(after));
     }

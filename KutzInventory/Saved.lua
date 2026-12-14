@@ -11,6 +11,8 @@
 --
 -- 2. Statistics per day (1.21.0): chars[key].statistics stays the newest full list; chars[key].statDays[day][id] is the
 --    value a statistic had when it was seen changed on that day (day = days since 1970, UTC), for the last 30 days.
+--
+-- 4. Unlearned recipes' reagents at rest (1.26.0): see Saved.PackReagents below.
 
 local ADDON, ns = ...
 
@@ -37,6 +39,113 @@ local function RecipeId(u)
     if type(id) == "number" and id >= 1 and id == math.floor(id) then return id end
 end
 
+-- 4. Unlearned recipes' reagents at rest (1.26.0). The shared records in db.recipeBook, and the records a list keeps
+--    whole, hold their reagents as one string in place of the list of tables (thousands of small tables on a file with
+--    several crafters): entries joined by \30, each "quantity\31required\31itemID\31currencyID\31name\31alternatives\31slot",
+--    alternatives joined by \29. An empty field was not there; required "1" is true. A list with anything else in it
+--    (another field, an empty name, a separator inside a name, a number that is not a small whole one) stays a table.
+--    Packed at ADDON_LOADED and PLAYER_LOGOUT; Saved.Unlearned hands readers the list of tables, and tools/convert.js
+--    unpacks it for the export.
+local R_ENTRY, R_LIST, R_SUB = string.char(31), string.char(30), string.char(29)
+local REAGENT = { "quantity", "required", "itemID", "currencyID", "name", "alternatives", "slot" }
+local REAGENT_AT = {}
+for i, k in ipairs(REAGENT) do REAGENT_AT[k] = i end
+local REAGENT_ROW = "^" .. string.rep("([^" .. R_ENTRY .. "]*)" .. R_ENTRY, #REAGENT - 1) .. "([^" .. R_ENTRY .. "]*)$"
+
+local function Whole31(x) return type(x) == "number" and x >= 0 and x < 2147483648 and x == math.floor(x) end
+
+local function PackReagent(x)
+    if type(x) ~= "table" then return nil end
+    for k in pairs(x) do if not REAGENT_AT[k] then return nil end end
+    local f = {}
+    for i, k in ipairs(REAGENT) do
+        local v = x[k]
+        if v == nil then f[i] = ""
+        elseif k == "required" then
+            if v ~= true then return nil end
+            f[i] = "1"
+        elseif k == "name" or k == "slot" then
+            if type(v) ~= "string" or v == "" or v:find("[\29-\31]") then return nil end
+            f[i] = v
+        elseif k == "alternatives" then
+            if type(v) ~= "table" or #v == 0 then return nil end
+            local n, ids = 0, {}
+            for _ in pairs(v) do n = n + 1 end
+            if n ~= #v then return nil end
+            for j = 1, n do
+                if not Whole31(v[j]) then return nil end
+                ids[j] = string.format("%d", v[j])
+            end
+            f[i] = table.concat(ids, R_SUB)
+        else
+            if not Whole31(v) then return nil end
+            f[i] = string.format("%d", v)
+        end
+    end
+    return table.concat(f, R_ENTRY)
+end
+
+-- a reagent list -> its string, or nil when the string could not say exactly what the list says
+local function PackReagents(list)
+    if type(list) ~= "table" or #list == 0 then return nil end
+    local n = 0
+    for _ in pairs(list) do n = n + 1 end
+    if n ~= #list then return nil end
+    local out = {}
+    for i = 1, n do
+        out[i] = PackReagent(list[i])
+        if not out[i] then return nil end
+    end
+    return table.concat(out, R_LIST)
+end
+
+local function UnpackReagents(text)
+    local list = {}
+    for e in (text .. R_LIST):gmatch("(.-)" .. R_LIST) do
+        local f = { e:match(REAGENT_ROW) }
+        if #f == #REAGENT then
+            local x = {}
+            for i, k in ipairs(REAGENT) do
+                local v = f[i]
+                if v ~= "" then
+                    if k == "required" then x[k] = true
+                    elseif k == "name" or k == "slot" then x[k] = v
+                    elseif k == "alternatives" then
+                        local a = {}
+                        for id in v:gmatch("[^" .. R_SUB .. "]+") do a[#a + 1] = tonumber(id) end
+                        x[k] = a
+                    else x[k] = tonumber(v) end
+                end
+            end
+            list[#list + 1] = x
+        end
+    end
+    return list
+end
+
+-- a recipe record as readers want it: a packed reagent list made a list of tables again (a copy; the saved one stays)
+local function WholeRecipe(u)
+    if type(u) ~= "table" or type(u.reagents) ~= "string" then return u end
+    local out = {}
+    for k, v in pairs(u) do out[k] = v end
+    out.reagents = UnpackReagents(u.reagents)
+    return out
+end
+Saved.WholeRecipe = WholeRecipe
+
+-- two recipe records say the same, either of them with its reagents packed
+local function SameRecipe(a, b)
+    local ra, rb = type(a) == "table" and a.reagents, type(b) == "table" and b.reagents
+    if type(ra) ~= "string" and type(rb) ~= "string" then return Same(a, b) end
+    if type(ra) ~= "string" then ra = PackReagents(ra) end
+    if type(rb) ~= "string" then rb = PackReagents(rb) end
+    if ra == nil or ra ~= rb then return false end
+    for k, v in pairs(a) do if k ~= "reagents" and not Same(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+end
+Saved.SameRecipe = SameRecipe
+
 -- every character's every profession book, the ones set aside with /kinv forget (db.forgotten, 1.24.0) too: their lists
 -- still name shared records, and /kinv forget undo must bring them back whole
 local function Books(db, fn)
@@ -61,7 +170,7 @@ function Saved.Share(db, list)
         else
             local shared = book[id]
             if shared == nil then book[id] = u
-            elseif not Same(shared, u) then
+            elseif not SameRecipe(shared, u) then
                 Books(db, function(b)
                     local ids = b.unlearnedIds
                     if type(ids) == "table" then
@@ -85,9 +194,27 @@ function Saved.Unlearned(db, book)
     for i = 1, #ids do
         local u = ids[i]
         if type(u) == "number" then u = shared[u] end
-        if type(u) == "table" then out[#out + 1] = u end
+        if type(u) == "table" then out[#out + 1] = WholeRecipe(u) end
     end
     return out
+end
+
+-- Every unlearned record's reagents packed where the string says exactly what the list says (4. above). Returns how
+-- many lists it packed.
+function Saved.PackReagents(db)
+    if type(db) ~= "table" then return 0 end
+    local n = 0
+    local function Pack(u)
+        if type(u) == "table" and type(u.reagents) == "table" then
+            local text = PackReagents(u.reagents)
+            if text then u.reagents, n = text, n + 1 end
+        end
+    end
+    if type(db.recipeBook) == "table" then for _, u in pairs(db.recipeBook) do Pack(u) end end
+    Books(db, function(b)
+        if type(b.unlearnedIds) == "table" then for _, u in ipairs(b.unlearnedIds) do Pack(u) end end
+    end)
+    return n
 end
 
 -- Shared records no list names any more are dropped

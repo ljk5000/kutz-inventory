@@ -412,6 +412,28 @@ function learnedRecord(r, shared) {
   for (const k of Object.keys(s)) if (out[k] === undefined) out[k] = s[k];
   return out;
 }
+// Unlearned recipes' reagents at rest (KutzInventory 1.26.0, Saved.lua): a record's reagents may be one string, entries
+// joined by \x1e, each "quantity\x1frequired\x1fitemID\x1fcurrencyID\x1fname\x1falternatives\x1fslot" (an empty field was not
+// there; required "1" is true; alternatives joined by \x1d). -> the list of entries, fields in name order (the order a
+// saved file written in key order has), alternatives as the parser gives a Lua list ({ "1": id, ... }).
+const REAGENT_FIELDS = ["quantity", "required", "itemID", "currencyID", "name", "alternatives", "slot"];
+const REAGENT_ORDER = [...REAGENT_FIELDS].sort();
+function unpackReagents(text) {
+  return text.split("\x1e").map((entry) => entry.split("\x1f")).filter((f) => f.length === REAGENT_FIELDS.length).map((f) => {
+    const got = {};
+    REAGENT_FIELDS.forEach((k, i) => {
+      const v = f[i];
+      if (v === "") return;
+      got[k] = k === "required" ? true : k === "name" || k === "slot" ? v
+        : k === "alternatives" ? Object.fromEntries(v.split("\x1d").filter((x) => x !== "").map((x, j) => [String(j + 1), Number(x)]))
+        : Number(v);
+    });
+    const out = {};
+    for (const k of REAGENT_ORDER) if (got[k] !== undefined) out[k] = got[k];
+    return out;
+  });
+}
+const wholeRecipe = (u) => (u && typeof u === "object" && typeof u.reagents === "string" ? { ...u, reagents: unpackReagents(u.reagents) } : u);
 function ownRecipes(db, c) {
   if (!c || typeof c !== "object" || !c.recipes || typeof c.recipes !== "object") return c;
   if (!Object.values(c.recipes).some((p) => p && typeof p === "object" && (p.unlearnedIds !== undefined || p.learned !== undefined))) return c;
@@ -421,7 +443,7 @@ function ownRecipes(db, c) {
     if (!p || typeof p !== "object" || (p.unlearnedIds === undefined && p.learned === undefined)) return [profession, p];
     const { unlearnedIds, learned, ...book } = p;
     if (unlearnedIds !== undefined) {
-      book.unlearned = asList(unlearnedIds).map((u) => (typeof u === "number" ? shared[u] : u)).filter((u) => u && typeof u === "object");
+      book.unlearned = asList(unlearnedIds).map((u) => wholeRecipe(typeof u === "number" ? shared[u] : u)).filter((u) => u && typeof u === "object");
     }
     if (learned !== undefined && book.recipes === undefined) {
       book.recipes = asList(learned).map((r) => learnedRecord(r, schematics)).filter((r) => r && typeof r === "object");

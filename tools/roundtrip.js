@@ -78,6 +78,21 @@ function fixture() {
   alt.push({ ...book[5], name: "Renamed Here" });                             // the same id, another schematic: whole
   alt.push({ ...book[6] });                                                   // the same id twice in one book
   alt.push({ ...book[6], skillUps: 2 ** 31 });                                // too big for the row
+  // unlearned recipes' reagents (fields in name order, as a file the game wrote back holds them): the fields the addon writes pack; a list that could not say the same stays tables
+  const ids = Object.values(two.recipes)[0].unlearnedIds;
+  const unl = (id, reagents) => ({ recipeID: id, name: "Odd " + id, outputItemID: id + 1, reagents });
+  db.recipeBook[470001] = unl(470001, [{ itemID: 2589, name: "Linen Cloth", quantity: 2, required: true },
+    { itemID: 2320, quantity: 1 }, { currencyID: 1792, name: "Honor", quantity: 30 },
+    { alternatives: [190320, 190321, 190322], itemID: 190320, name: "Some Ore", quantity: 3, slot: "Ore" }]);
+  db.recipeBook[470002] = unl(470002, [{ itemID: 1, name: "", quantity: 1 }]);              // an empty name is not "no name"
+  db.recipeBook[470003] = unl(470003, [{ itemID: 1, name: "a\u001eb", quantity: 1 }]);     // a separator inside
+  db.recipeBook[470004] = unl(470004, [{ itemID: 1, quantity: 1.5 }]);                     // not a whole number
+  db.recipeBook[470005] = unl(470005, [{ itemID: 1, quantity: 1, required: false }]);      // false is not "nothing"
+  db.recipeBook[470006] = unl(470006, [{ alternatives: [], itemID: 1, quantity: 1 }]);     // an empty list is not "none"
+  db.recipeBook[470007] = unl(470007, [{ itemID: 1, odd: 1, quantity: 1 }]);               // a field the string has no place for
+  db.recipeBook[470008] = unl(470008, []);                                                 // no reagents
+  ids.push(470001, 470002, 470003, 470004, 470005, 470006, 470007, 470008);
+  ids.push(unl(470001, [{ itemID: 2589, name: "Linen Cloth", quantity: 3 }]));            // a record kept whole in a list packs too
   return { KutzInventoryDB: db, KutzInventoryObsDB: obs };
 }
 
@@ -131,17 +146,21 @@ function shapes(text) {
     if (e.get("type") !== "loot") continue;
     for (const k of ["items", "src"]) { if (typeof e.get(k) === "string") lootPacked++; else if (e.get(k) instanceof Map) lootTables++; }
   }
+  let reagentsPacked = 0, reagentsTables = 0;
+  const reagents = (u) => { if (!(u instanceof Map)) return; const g = u.get("reagents"); if (typeof g === "string") reagentsPacked++; else if (g instanceof Map) reagentsTables++; };
+  if (db.get("recipeBook") instanceof Map) for (const u of db.get("recipeBook").values()) reagents(u);
   let rows = 0, whole = 0, lists = 0;
   for (const c of db.get("chars").values()) {
     if (!(c instanceof Map) || !(c.get("recipes") instanceof Map)) continue;
     for (const b of c.get("recipes").values()) {
       if (!(b instanceof Map)) continue;
       if (b.get("recipes") instanceof Map) lists++;
+      if (b.get("unlearnedIds") instanceof Map) for (const u of b.get("unlearnedIds").values()) reagents(u);
       if (b.get("learned") instanceof Map) for (const r of b.get("learned").values()) { if (typeof r === "string") rows++; else whole++; }
     }
   }
   return { packedAH: packed, tableAH: tables, whoPool: obs && obs.get("whoPool") instanceof Map ? obs.get("whoPool").size : 0,
-           lootPacked, lootTables, listsPacked, listsTables, learnedRows: rows, learnedWhole: whole, wholeLists: lists, schematics: db.get("learnedBook") instanceof Map ? db.get("learnedBook").size : 0 };
+           lootPacked, lootTables, listsPacked, listsTables, reagentsPacked, reagentsTables, learnedRows: rows, learnedWhole: whole, wholeLists: lists, schematics: db.get("learnedBook") instanceof Map ? db.get("learnedBook").size : 0 };
 }
 
 module.exports = { fixture, roundTrip, shapes, documents, LOGOUT };
