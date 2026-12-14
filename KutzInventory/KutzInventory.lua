@@ -1576,6 +1576,7 @@ function handlers.ADDON_LOADED(name)
         local ok, err = pcall(function()
             if ns.Saved.MigrateRecipes(db) > 0 then ns.Saved.Sweep(db) end
             ns.Saved.ShareLearned(db)            -- learned recipes at rest; the logged-in character's are made whole at login
+            ns.Saved.PackReagents(db)            -- unlearned recipes' reagents at rest (a file from before 1.26.0)
             for _, c in pairs(db.chars) do ns.Saved.PruneStatDays(c, math.floor(time() / 86400)) end
         end)
         if not ok then db.lastError = "saved shapes: " .. tostring(err) end
@@ -1766,6 +1767,7 @@ function handlers.PLAYER_LOGOUT()                        -- last chance before t
     local mon = _G.KutzUIDB and KutzUIDB.monitor and KutzUIDB.monitor.findings
     if type(mon) == "table" then db.uiHealth = mon end
     if ns.Saved then pcall(ns.Saved.ShareLearned, db) end   -- this character's learned recipes at rest too (Saved.lua)
+    if ns.Saved then pcall(ns.Saved.PackReagents, db) end   -- and the unlearned recipes this session read
 end
 
 ev:RegisterEvent("ADDON_LOADED")
