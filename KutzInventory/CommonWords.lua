@@ -1,7 +1,8 @@
 -- Common English words from Michael Wehar's public-domain list; see THIRD-PARTY-NOTICES.md.
 local _, ns = ...
-local words = {}
-for word in ([[
+-- One string, padded with a space at each end, and a lookup through it (1.25.0). A table of these ~4,000 words held
+-- about 300 kB for a check that runs on a few capitalised words of gossip text; a plain find in one string is enough.
+local text = (" " .. ([[
 abandon abate abatement abdomen abide ability able abnormal abortive about above abroad
 abrupt abruptly absence absent absolute absorb abstract abundance abundant abuse abusive academy
 accent accept acceptance access accessory accident accidental accompany accomplish accord according account
@@ -336,7 +337,20 @@ wonder wood wooden wool woolen word work working world worldly worm worry
 worse worship worth worthless worthy wound wreck wretched wrinkle writ write writer
 writing written wrong wrongly wrought yard yarn year yellow yellowish yield yielding
 yoke young youth zinc
-]]):gmatch("%S+") do
-    words[word] = true
+]]):gsub("%s+", " ") .. " ")
+-- The list is in order of first letter: one slice of the string per letter, so a lookup reads only its letter's words.
+local byLetter, from = {}, nil
+for c = ("a"):byte(), ("z"):byte() do
+    local at = text:find(" " .. string.char(c), 1, true)
+    if at then
+        if from then byLetter[from[1]] = text:sub(from[2], at) end
+        from = { string.char(c), at }
+    end
 end
-ns.CommonWords = words
+if from then byLetter[from[1]] = text:sub(from[2]) end
+text = nil
+-- ns.CommonWords[word] is true for a listed word (lower case), nil for anything else
+ns.CommonWords = setmetatable({}, { __index = function(_, word)
+    local list = type(word) == "string" and byLetter[word:sub(1, 1)]
+    if list and not word:find("%s") and list:find(" " .. word .. " ", 1, true) then return true end
+end })
