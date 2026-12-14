@@ -1267,14 +1267,43 @@ function unpackObsSrc(text) {
   OBS_SRC_FIELDS.forEach((k, i) => { if (f[i] !== undefined && f[i] !== "") s[k] = OBS_SRC_TEXT.has(k) ? f[i] : Number(f[i]); });
   return s;
 }
+// A vendor event's items and a trainer event's rows at rest (1.25.0): entries by \x1e, each entry's fields in the order
+// below by \x1f; an empty field was not there. A vendor item's cost is "i<item>x<n>\x1dc<currency>x<n>...", a row's needs
+// its labels joined by \x1d. Rebuilt in the addon's own field order.
+const OBS_VENDOR_FIELDS = ["id", "n", "link", "price", "limited", "cost"];
+const OBS_ROW_FIELDS = ["name", "rank", "lv", "skill", "skillReq", "cost", "st", "s", "needs"];
+const OBS_ROW_ORDER = ["name", "rank", "lv", "skill", "skillReq", "cost", "st", "needs", "s"];
+const OBS_LIST_TEXT = new Set(["link", "name", "rank", "skill", "st"]);
+function unpackObsList(text, fields, order, listKey) {   // listKey: the field that is a list (cost or needs)
+  return text.split("\x1e").map((entry) => {
+    const f = entry.split("\x1f"), got = {};
+    fields.forEach((k, i) => {
+      const v = f[i];
+      if (v === undefined || v === "") return;
+      if (k === listKey && k === "needs") got[k] = v.split("\x1d");
+      else if (k === listKey) got[k] = v.split("\x1d").map((c) => {
+        const m = /^([ic])(.*?)x(.*)$/.exec(c);
+        return m[1] === "i" ? { item: Number(m[2]), n: Number(m[3]) } : { currency: Number(m[2]), n: Number(m[3]) };
+      });
+      else got[k] = OBS_LIST_TEXT.has(k) ? v : Number(v);
+    });
+    const out = {};
+    for (const k of order) if (got[k] !== undefined) out[k] = got[k];
+    return out;
+  });
+}
 function unpackObsEvent(e, pool) {
   if (!e || typeof e !== "object") return e;
   const packedWho = typeof e.who === "number", packedWhere = typeof e.where === "string";
   const packedLoot = e.type === "loot" && (typeof e.items === "string" || typeof e.src === "string");
-  if (!packedWho && !packedWhere && !packedLoot) return e;
+  const packedVendor = e.type === "vendor" && typeof e.items === "string";
+  const packedRows = e.type === "trainer" && typeof e.rows === "string";
+  if (!packedWho && !packedWhere && !packedLoot && !packedVendor && !packedRows) return e;
   const out = { ...e };
   if (packedLoot && typeof e.items === "string") out.items = unpackObsItems(e.items);
   if (packedLoot && typeof e.src === "string") out.src = unpackObsSrc(e.src);
+  if (packedVendor) out.items = unpackObsList(e.items, OBS_VENDOR_FIELDS, OBS_VENDOR_FIELDS, "cost");
+  if (packedRows) out.rows = unpackObsList(e.rows, OBS_ROW_FIELDS, OBS_ROW_ORDER, "needs");
   if (packedWho) out.who = pool && typeof pool === "object" ? pool[String(e.who)] : undefined;
   if (packedWhere) {
     const f = e.where.split("|"), w = {};

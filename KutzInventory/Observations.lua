@@ -210,9 +210,14 @@ end
 -- A packed loot list or source (see pack below): the size of the tables it stands for, field by field.
 --   items = "id\31n\31won\31link\30id\31n..." (won "1" = true; an empty field was not there; "" = no items)
 --   src   = "kind\31npc\31object\31item\31guid\31level\31via\31encounter\31threshold\31by"
-local PACKED = { SEP = string.char(31), ITEM = string.char(30), ITEM_KEYS = { "id", "n", "won", "link" },
+-- A vendor's items and a trainer's rows (packed at logout), each entry's fields in VENDOR / ROW order, entries by \30:
+--   vendor items: "id\31n\31link\31price\31limited\31cost", cost = "i<item>x<n>\29c<currency>x<n>..."
+--   trainer rows: "name\31rank\31lv\31skill\31skillReq\31cost\31st\31s\31needs", needs = the labels joined by \29
+local PACKED = { SEP = string.char(31), ITEM = string.char(30), LIST = string.char(29), ITEM_KEYS = { "id", "n", "won", "link" },
                  SRC = { "kind", "npc", "object", "item", "guid", "level", "via", "encounter", "threshold", "by" },
-                 TEXT = { kind = true, guid = true, via = true, by = true, link = true } }
+                 VENDOR = { "id", "n", "link", "price", "limited", "cost" }, VENDOR_LISTS = { cost = true },
+                 ROW = { "name", "rank", "lv", "skill", "skillReq", "cost", "st", "s", "needs" }, ROW_LISTS = { needs = true },
+                 TEXT = { kind = true, guid = true, via = true, by = true, link = true, name = true, rank = true, skill = true, st = true } }
 function PACKED.Each(text, sep, fn)              -- fn(i, field) for every field of text between seps
     local pos, i = 1, 0
     while true do
@@ -223,19 +228,35 @@ function PACKED.Each(text, sep, fn)              -- fn(i, field) for every field
         pos = at + 1
     end
 end
-function PACKED.FieldsSize(text, keys)           -- a packed table: 2, and each present field's value and key
+function PACKED.ListSize(k, text)               -- a packed needs or cost list: the list's size
     local n = 2
-    PACKED.Each(text, PACKED.SEP, function(i, f)
-        local k = keys[i]
-        if f ~= "" and k then n = n + (k == "won" and 5 or PACKED.TEXT[k] and #f + 2 or #f) + #k + 4 end
+    PACKED.Each(text, PACKED.LIST, function(_, x)
+        if k == "needs" then n = n + #x + 3
+        else
+            local kind, id, num = x:match("^([ic])(.-)x(.*)$")
+            n = n + 1 + 2 + #id + (kind == "i" and 8 or 12) + #num + 5   -- { item = id, n = num } / { currency = .. }
+        end
     end)
     return n
 end
-function PACKED.Size(k, text)                    -- nil: not a packed field
+function PACKED.FieldsSize(text, keys, lists)    -- a packed table: 2, and each present field's value and key
+    local n = 2
+    PACKED.Each(text, PACKED.SEP, function(i, f)
+        local k = keys[i]
+        if f ~= "" and k then
+            n = n + (k == "won" and 5 or lists and lists[k] and PACKED.ListSize(k, f) or PACKED.TEXT[k] and #f + 2 or #f) + #k + 4
+        end
+    end)
+    return n
+end
+function PACKED.Size(k, text, etype)             -- nil: not a packed field; etype: the event's type
     if not text:find(PACKED.SEP, 1, true) then return nil end
     if k == "src" then return PACKED.FieldsSize(text, PACKED.SRC) end
+    local keys, lists = PACKED.ITEM_KEYS, nil
+    if etype == "vendor" then keys, lists = PACKED.VENDOR, PACKED.VENDOR_LISTS
+    elseif etype == "trainer" then keys, lists = PACKED.ROW, PACKED.ROW_LISTS end
     local n = 2
-    PACKED.Each(text, PACKED.ITEM, function(_, entry) n = n + 1 + PACKED.FieldsSize(entry, PACKED.ITEM_KEYS) end)
+    PACKED.Each(text, PACKED.ITEM, function(_, entry) n = n + 1 + PACKED.FieldsSize(entry, keys, lists) end)
     return n
 end
 
@@ -255,7 +276,8 @@ local function Size(v)
             local d = KutzInventoryObsDB
             x = type(d) == "table" and type(d.whoPool) == "table" and d.whoPool[x] or nil
         end
-        local packed = type(x) == "string" and (k == "where" and WhereSize(x) or (k == "items" or k == "src") and PACKED.Size(k, x))
+        local packed = type(x) == "string" and (k == "where" and WhereSize(x)
+                                                or (k == "items" or k == "src" or k == "rows") and PACKED.Size(k, x, v.type))
         n = n + (packed or Size(x)) + (type(k) == "string" and #k + 4 or 1)
     end
     return n
@@ -377,7 +399,8 @@ end
 -- a few characters carried a who table each, and a where table each. Now
 --   KutzInventoryObsDB.whoPool = { { level, class, faction, name, surname }, ... }, each different who once,
 --   event.who = its index in whoPool, event.where = "map|uiMap|itype|difficulty|x|y" ("" = none),
---   a loot event's items and src = one string each (PACKED, above Size); src only at the logout, as Opened reads it.
+--   a loot event's items and src = one string each (PACKED, above Size); src only at the logout, as Opened reads it;
+--   a vendor event's items and a trainer event's rows = one string each, at the logout (trainer.SeenIndex reads them).
 -- Events of this session stay tables until the logout. A who, where, list or source that would not read back
 -- exactly stays a table. Size counts a packed event as the tables it stands for, so the caps do not move; tools/convert.js turns
 -- both shapes into the same export.
@@ -454,6 +477,82 @@ function pack.Src(s)
     return table.concat(parts, PACKED.SEP)
 end
 
+-- a needs or cost list -> its entries joined by \29, or nil when it would not read back exactly
+function pack.Sub(k, list)
+    if type(list) ~= "table" then return nil end
+    local n, parts = 0, {}
+    for _ in pairs(list) do n = n + 1 end
+    if n == 0 then return nil end                -- an empty list would read back as none
+    for i = 1, n do
+        local x = list[i]
+        if k == "needs" then
+            if type(x) ~= "string" or x == "" or x:find("[\28-\31]") then return nil end
+            parts[i] = x
+        else
+            if type(x) ~= "table" then return nil end
+            local kind, id, num
+            for key, v in pairs(x) do
+                if (key == "item" or key == "currency") and not kind then kind, id = key, pack.Text(v)
+                elseif key == "n" then num = pack.Text(v)
+                else return nil end
+            end
+            if not (kind and id and num) then return nil end
+            parts[i] = (kind == "item" and "i" or "c") .. id .. "x" .. num
+        end
+    end
+    return table.concat(parts, PACKED.LIST)
+end
+
+-- a vendor's items or a trainer's rows -> one string (keys: PACKED.VENDOR or ROW), or nil when it would not read back exactly
+function pack.List(list, keys, lists)
+    local n, parts, at = 0, {}, {}
+    for i, k in ipairs(keys) do at[k] = i end
+    for _ in pairs(list) do n = n + 1 end
+    if n == 0 then return nil end
+    for i = 1, n do
+        local r = list[i]
+        if type(r) ~= "table" then return nil end
+        local f = {}
+        for k, x in pairs(r) do
+            local j = at[k]
+            if not j then return nil end
+            if lists[k] then f[j] = pack.Sub(k, x)
+            elseif PACKED.TEXT[k] then f[j] = type(x) == "string" and x ~= "" and not x:find("[\28-\31]") and x or nil
+            else f[j] = pack.Text(x) end
+            if not f[j] then return nil end
+        end
+        for j = 1, #keys do f[j] = f[j] or "" end
+        parts[i] = table.concat(f, PACKED.SEP)
+    end
+    return table.concat(parts, PACKED.ITEM)
+end
+
+-- a packed vendor or trainer list -> the tables (for the few readers of saved ones)
+function pack.ListTable(text, keys, lists)
+    if type(text) ~= "string" then return text end
+    local out = {}
+    PACKED.Each(text, PACKED.ITEM, function(_, entry)
+        local r = {}
+        PACKED.Each(entry, PACKED.SEP, function(i, f)
+            local k = keys[i]
+            if not k or f == "" then return end
+            if lists[k] then
+                local l = {}
+                PACKED.Each(f, PACKED.LIST, function(_, x)
+                    if k == "needs" then l[#l + 1] = x
+                    else
+                        local kind, id, num = x:match("^([ic])(.-)x(.*)$")
+                        l[#l + 1] = { [kind == "i" and "item" or "currency"] = tonumber(id), n = tonumber(num) }
+                    end
+                end)
+                r[k] = l
+            else r[k] = PACKED.TEXT[k] and f or tonumber(f) end
+        end)
+        out[#out + 1] = r
+    end)
+    return out
+end
+
 -- a packed source -> the table (for the few readers of saved sources)
 function pack.SrcTable(text)
     if type(text) ~= "string" then return text end
@@ -482,6 +581,10 @@ function pack.Run(d, logout)
             if e.type == "loot" then
                 if type(e.items) == "table" then e.items = pack.Items(e.items) or e.items end
                 if logout and type(e.src) == "table" then e.src = pack.Src(e.src) or e.src end   -- at load: left as saved
+            elseif logout and e.type == "vendor" and type(e.items) == "table" then
+                e.items = pack.List(e.items, PACKED.VENDOR, PACKED.VENDOR_LISTS) or e.items
+            elseif logout and e.type == "trainer" and type(e.rows) == "table" then
+                e.rows = pack.List(e.rows, PACKED.ROW, PACKED.ROW_LISTS) or e.rows
             end
         end
     end
@@ -1633,8 +1736,9 @@ function trainer.SeenIndex()
     if not trainer.seen then
         trainer.seen = {}
         for _, e in ipairs(DB().events) do
-            if type(e) == "table" and e.type == "trainer" and type(e.rows) == "table" and type(e.t) == "number" then
-                local key = tostring(e.npc) .. "|" .. trainer.Sig(e.rows, e.rx)
+            local rows = type(e) == "table" and e.type == "trainer" and pack.ListTable(e.rows, PACKED.ROW, PACKED.ROW_LISTS)
+            if type(rows) == "table" and type(e.t) == "number" then
+                local key = tostring(e.npc) .. "|" .. trainer.Sig(rows, e.rx)
                 if not trainer.seen[key] or trainer.seen[key] < e.t then trainer.seen[key] = e.t end
             end
         end
