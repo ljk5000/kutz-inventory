@@ -2,7 +2,7 @@
 
 This is the uploader called KutzUploader on wow.cr0m.com. The portable package targets Windows 10/11 x64, includes its Node runtime, and uses Windows .NET Framework for the settings/tray UI. No separate Node/npm install or administrator access is needed. Addon and bundle versions are independent: `build.json` identifies the app build; `AddOns/KutzInventory/KutzInventory.toc` identifies the included addon.
 
-## Companion 0.15.0 · KutzInventory 1.24.0
+## Companion 0.16.0 · KutzInventory 1.24.0
 
 This release also writes the site's item prices into KutzGold's own `Interface/AddOns/KutzGold_Prices/Prices.lua` for the game's tooltips, when that addon is installed, and shows new trade alerts as one Windows notification from the tray icon (an alert is not announced again within 12 hours, also across Pause and Start). **Trade alerts (Windows notifications)** in Settings switches the notifications (default on, applied at once). `Plan.lua` and `Prices.lua` are the only two files the Companion writes in the game folder; both are rebuilt from checked values with the same rules.
 
