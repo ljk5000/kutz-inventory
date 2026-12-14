@@ -54,7 +54,9 @@ local function CreatePatterns()
         local fmt = _G[f[1]]
         if type(fmt) ~= "string" or fmt == "" then fmt = f[3] end
         local pat, order = FormatPattern(fmt)
-        createPatterns[#createPatterns + 1] = { pat = pat, order = order, count = f[2] }
+        local at = {}                           -- argument -> which capture holds it
+        for n, which in ipairs(order) do at[which] = n end
+        createPatterns[#createPatterns + 1] = { pat = pat, at = at, count = f[2] }
     end
     return createPatterns
 end
@@ -63,11 +65,11 @@ end
 local function ParseCreate(text)
     if type(text) ~= "string" then return nil end
     for _, p in ipairs(CreatePatterns()) do
-        local caps = { text:match(p.pat) }
-        if caps[1] then
-            local args = {}
-            for n, which in ipairs(p.order) do args[which] = caps[n] end
-            local link, count = args[1], p.count and tonumber(args[2]) or 1
+        local c1, c2, c3 = text:match(p.pat)    -- no table per line tried
+        if c1 then
+            local a1, a2 = p.at[1], p.at[2]
+            local link = a1 == 1 and c1 or a1 == 2 and c2 or a1 == 3 and c3 or nil
+            local count = p.count and tonumber(a2 == 1 and c1 or a2 == 2 and c2 or a2 == 3 and c3 or nil) or 1
             if link and count and count >= 1 then return link, count end
         end
     end

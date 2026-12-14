@@ -34,7 +34,7 @@
 --
 -- /kinv perf prints how much time this file used per frame (debugprofilestop), worst and average, and the queue's state.
 -- /kinv dumpitem [link | id] saves the client's raw tooltip and stats answers for one item to KutzInventoryObsDB.debugItemDumps
--- (debugging; the newest 10; never exported), see "/kinv dumpitem" below.
+-- (debugging; the newest 10; never exported), see "/kinv dumpitem" below; /kinv dumpitem clear drops them.
 
 local ADDON, ns = ...
 
@@ -156,6 +156,7 @@ Facts.CleanLink = CleanLink
 local function Disk(v)
     local t = type(v)
     if t == "string" then
+        if not v:find('[%c"\\]') then return #v + 2 end   -- most strings: nothing escaped, no copy made
         local _, escaped = v:gsub('[%c"\\]', "")
         return #v + escaped + 2
     end
@@ -433,7 +434,8 @@ local function Work()                           -- at most one read; returns the
     perf.reads = perf.reads + 1
     local again = ITEMS.STEP
     if done == false and job.tries < ITEMS.TRIES then
-        job.tries = job.tries + 1
+        -- a random suffix read before its item's own read finished (that one is still queued): not a try of its own
+        if not (job.var and waiting[job.id]) then job.tries = job.tries + 1 end
         tail = tail + 1
         queue[tail] = job
         again = 1
@@ -464,45 +466,49 @@ Step = function()
     if again then Kick(again) end
 end
 
--- An item link the player met (any copy). Cheap when the link was met before: one table lookup.
-function Facts.Meet(link)
+local function MeetNow(d, link, id, var)        -- Facts.Meet's work (id false: the link is no item)
+    if id == nil then id, var = Parse(link) end
+    if not id then met[link] = true; return end
+    local today, build = Day(), Build(d)
+    local e = Items(d)[id]
+    local kept = true
+    if type(e) == "table" and e.b == build and Int(e.d, 1) then
+        Touch(e, today)
+        if var then
+            local has = type(e.v) == "table" and type(e.v[var]) == "string" and e.v[var] or nil
+            local name = link:match("|h%[([^%]|]+)%]|h")
+            local cleanName = name and Cut((name:gsub("[%c|]", "")), 120) or ""
+            if not has or (cleanName ~= "" and has:sub(1, #cleanName + 1) ~= cleanName .. LF) then
+                kept = Push(id, var, name)
+            end
+        end
+    else
+        kept = Push(id, nil)
+        if var then kept = Push(id, var, link:match("|h%[([^%]|]+)%]|h")) and kept end
+    end
+    if kept then                            -- a full queue: the link is met again later
+        if metCount >= ITEMS.MET then met, metCount = {}, 0 end
+        met[link], metCount = true, metCount + 1
+    end
+end
+
+-- An item link the player met (any copy). Cheap when the link was met before: one table lookup. id, var: the link
+-- already parsed (Facts.Met), else nil and read here.
+local function Meet(link, id, var)
     if type(link) ~= "string" or met[link] then return end
     local d = DB()
     if not d then return end
     local t0 = Clock()
-    local ok, err = pcall(function()
-        local id, var = Parse(link)
-        if not id then met[link] = true; return end
-        local today, build = Day(), Build(d)
-        local e = Items(d)[id]
-        local kept = true
-        if type(e) == "table" and e.b == build and Int(e.d, 1) then
-            Touch(e, today)
-            if var then
-                local has = type(e.v) == "table" and type(e.v[var]) == "string" and e.v[var] or nil
-                local name = link:match("|h%[([^%]|]+)%]|h")
-                local cleanName = name and Cut((name:gsub("[%c|]", "")), 120) or ""
-                if not has or (cleanName ~= "" and has:sub(1, #cleanName + 1) ~= cleanName .. LF) then
-                    kept = Push(id, var, name)
-                end
-            end
-        else
-            kept = Push(id, nil)
-            if var then kept = Push(id, var, link:match("|h%[([^%]|]+)%]|h")) and kept end
-        end
-        if kept then                            -- a full queue: the link is met again later
-            if metCount >= ITEMS.MET then met, metCount = {}, 0 end
-            met[link], metCount = true, metCount + 1
-        end
-    end)
+    local ok, err = pcall(MeetNow, d, link, id, var)
     Spent(t0)
     if not ok then d.lastError = "facts meet: " .. tostring(err) end
 end
+function Facts.Meet(link) Meet(link) end         -- one argument only: a caller's extra values are never taken as parsed
 
 -- For Observations.lua's ShortLink: meets the item and returns what its short link keeps of a random suffix ("" if none)
 function Facts.Met(link)
-    Facts.Meet(link)
     local id, var = Parse(link)
+    Meet(link, id or false, var)
     return id and var and Tail(var) or ""
 end
 
@@ -662,6 +668,13 @@ end
 function Facts.DumpItem(arg)
     local given, source = "", "argument"
     if type(arg) == "string" then given = arg:gsub("^%s+", ""):gsub("%s+$", "") end
+    if given:lower() == "clear" then                 -- /kinv dumpitem clear: the saved dumps are dropped
+        local d = KutzInventoryObsDB
+        local n = type(d) == "table" and type(d.debugItemDumps) == "table" and #d.debugItemDumps or 0
+        if type(d) == "table" then d.debugItemDumps = nil end
+        print(PREFIX .. n .. " item dump" .. (n == 1 and "" or "s") .. " cleared; /reload to write it to disk")
+        return true
+    end
     if given == "" then given, source = MouseLink(), "mouse" end
     if not given then
         print(PREFIX .. "no item under the mouse. Hover an item and type /kinv dumpitem, or /kinv dumpitem <item link or item id>.")

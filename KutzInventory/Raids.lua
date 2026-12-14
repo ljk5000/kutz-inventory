@@ -209,22 +209,27 @@ local function LootPatterns()
         local fmt = _G[f[1]]
         if type(fmt) ~= "string" or fmt == "" then fmt = f[4] end
         local pat, order = FormatPattern(fmt)
-        lootPatterns[#lootPatterns + 1] = { pat = pat, order = order, self = f[2], count = f[3] }
+        local at = {}                           -- argument -> which capture holds it
+        for n, which in ipairs(order) do at[which] = n end
+        lootPatterns[#lootPatterns + 1] = { pat = pat, at = at, self = f[2], count = f[3] }
     end
     return lootPatterns
+end
+
+local function Pick(n, c1, c2, c3, c4)          -- the nth capture (no table per line tried)
+    if n == 1 then return c1 elseif n == 2 then return c2 elseif n == 3 then return c3 elseif n == 4 then return c4 end
 end
 
 -- a loot line -> looter name ("" for you), item link, count; nil when it is not a loot line
 local function ParseLoot(text)
     if type(text) ~= "string" then return nil end
     for _, p in ipairs(LootPatterns()) do
-        local caps = { text:match(p.pat) }
-        if caps[1] then
-            local args = {}
-            for n, which in ipairs(p.order) do args[which] = caps[n] end
-            local first = p.self and 1 or 2
-            local who = p.self and "" or args[1]
-            local link, count = args[first], p.count and tonumber(args[first + 1]) or 1
+        local c1, c2, c3, c4 = text:match(p.pat)
+        if c1 then
+            local first, at = p.self and 1 or 2, p.at
+            local who = p.self and "" or Pick(at[1], c1, c2, c3, c4)
+            local link = Pick(at[first], c1, c2, c3, c4)
+            local count = p.count and tonumber(Pick(at[first + 1], c1, c2, c3, c4)) or 1
             if who and link then return who, link, count end
         end
     end
@@ -250,7 +255,11 @@ function handlers.ADDON_LOADED(name) if name == ADDON then Prune() end end
 function handlers.PLAYER_ENTERING_WORLD()
     leaving = false
     if not Raids() then return end
-    if C_Timer and C_Timer.After then C_Timer.After(1, Refresh) else Refresh() end   -- instance info settles after the load
+    if not (C_Timer and C_Timer.After) then Refresh(); return end
+    C_Timer.After(1, function()                 -- instance info settles after the load; a timer's error is caught here
+        local ok, err = pcall(Refresh)
+        if not ok and type(KutzInventoryDB) == "table" then KutzInventoryDB.lastError = "raids refresh: " .. tostring(err) end
+    end)
 end
 function handlers.PLAYER_LEAVING_WORLD()
     local raids = Raids()

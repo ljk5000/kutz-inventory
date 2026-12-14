@@ -49,20 +49,26 @@ end
 -- a name without spaces, hyphens or apostrophes, lower case: "Example Realm" and "ExampleRealm" are the same realm
 local function Norm(s) return type(s) == "string" and (s:lower():gsub("[%s%-']", "")) or nil end
 
+-- this account file's characters (set-aside ones too) as a set of "name|realm", normalised; built once per inbox read
+local function OwnSet()
+    local set, db = {}, KutzInventoryDB
+    for _, chars in ipairs({ type(db) == "table" and db.chars, type(db) == "table" and db.forgotten }) do
+        for _, c in pairs(type(chars) == "table" and chars or {}) do
+            local name, realm = type(c) == "table" and Norm(c.name), type(c) == "table" and Norm(c.realm)
+            if name and realm then set[name .. "|" .. realm] = true end
+        end
+    end
+    return set
+end
+
 -- true when sender is one of this account file's characters (set-aside ones too), on this realm or the named one
-local function Own(sender, realm)
+local function Own(sender, realm, set)
     sender = Plain(sender)
     if type(sender) ~= "string" or sender == "" then return false end
     local name, other = sender:match("^([^%-]+)%-(.+)$")
     name = Norm(name or sender)
     local where = Norm(other or realm)
-    local db = KutzInventoryDB
-    for _, chars in ipairs({ type(db) == "table" and db.chars, type(db) == "table" and db.forgotten }) do
-        for _, c in pairs(type(chars) == "table" and chars or {}) do
-            if type(c) == "table" and Norm(c.name) == name and Norm(c.realm) == where then return true end
-        end
-    end
-    return false
+    return name ~= nil and where ~= nil and (set or OwnSet())[name .. "|" .. where] == true
 end
 
 -- An item link's colour as rrggbb. WoW Forever writes the item's quality instead of a colour, "|cnIQ2:|Hitem:..." (2 =
@@ -82,11 +88,12 @@ local function Short(link)                     -- "|cffRRGGBB|Hitem:<id>|h[Name]
     return "|cff" .. colour .. "|Hitem:" .. id .. "|h[" .. name .. "]|h|r"
 end
 
-local function Kind(i, sender, realm)
+local function Kind(i, sender, realm, own)     -- own: a table that gets OwnSet() the first time it is needed
     local invoice = Plain(Try(GetInboxInvoiceInfo, i))
     if invoice == "seller" or invoice == "seller_temp_invoice" then return "sold" end
     if invoice == "buyer" then return "won" end
-    if Own(sender, realm) then return "own" end
+    if not own.set then own.set = OwnSet() end
+    if Own(sender, realm, own.set) then return "own" end
 end
 
 -- one mail's attachments, or nil when the client has not given them all yet
@@ -115,7 +122,7 @@ end
 
 local function Signature(m)                    -- everything but the expiry
     local parts = { tostring(m.kind), tostring(m.cod), tostring(m.returns), tostring(m.money) }
-    for _, it in ipairs(m.items) do parts[#parts + 1] = it.id .. "x" .. it.count end
+    for _, it in ipairs(m.items) do parts[#parts + 1] = type(it) == "table" and tostring(it.id) .. "x" .. tostring(it.count) or "?" end
     return table.concat(parts, ",")
 end
 
@@ -124,7 +131,7 @@ local function ReadInbox(now, realm)
     local shown, total = Try(GetInboxNumItems)
     shown, total = Int(shown, 0), Int(total, 0)
     if not shown then return nil end
-    local list = {}
+    local list, own = {}, {}
     for i = 1, math.min(shown, MAX_MAILS) do
         local _, _, sender, _, money, cod, daysLeft, itemCount = Try(GetInboxHeaderInfo, i)
         daysLeft = Plain(daysLeft)
@@ -137,7 +144,7 @@ local function ReadInbox(now, realm)
             list[#list + 1] = {
                 expiresAt = math.floor((now + daysLeft * DAY) / HOUR + 0.5) * HOUR,
                 returns = canDelete == false or nil,
-                kind = Kind(i, sender, realm),
+                kind = Kind(i, sender, realm, own),
                 cod = type(cod) == "number" and cod > 0 or nil,
                 money = Int(money, 1),
                 items = items,
@@ -160,12 +167,18 @@ Read = Safely(function()
     end
     retried = false
     local old = type(me.mail) == "table" and type(me.mail.list) == "table" and me.mail.list or {}
-    local used = {}
+    local used, bySig = {}, {}                  -- the saved mails by signature, each signature built once
+    for n, o in ipairs(old) do
+        if type(o) == "table" and type(o.items) == "table" and type(o.expiresAt) == "number" then
+            local sig = Signature(o)
+            bySig[sig] = bySig[sig] or {}
+            bySig[sig][#bySig[sig] + 1] = n
+        end
+    end
     for _, m in ipairs(list) do                 -- the same mail read again keeps its saved expiry
-        local sig = Signature(m)
-        for n, o in ipairs(old) do
-            if not used[n] and type(o) == "table" and type(o.items) == "table" and type(o.expiresAt) == "number"
-               and math.abs(o.expiresAt - m.expiresAt) <= JITTER and Signature(o) == sig then
+        for _, n in ipairs(bySig[Signature(m)] or {}) do
+            local o = old[n]
+            if not used[n] and math.abs(o.expiresAt - m.expiresAt) <= JITTER then
                 used[n] = true
                 m.expiresAt = o.expiresAt
                 for j, it in ipairs(m.items) do      -- names not loaded yet: the saved ones of the same item stay
@@ -198,11 +211,14 @@ local MAIL_INTERACTION = 17                    -- Enum.PlayerInteractionType.Mai
 
 local handlers = {}
 function handlers.MAIL_SHOW() mailOpen = true; retried = false end
-function handlers.MAIL_CLOSED() mailOpen = false end
+function handlers.MAIL_CLOSED()
+    if mailOpen and readAt then Read() end      -- a read still waiting: the inbox as it was left (often just emptied)
+    mailOpen = false
+end
 function handlers.MAIL_INBOX_UPDATE() if mailOpen then Want(1) end end
 function handlers.PLAYER_INTERACTION_MANAGER_FRAME_SHOW(kind) if kind == MAIL_INTERACTION then handlers.MAIL_SHOW() end end
 function handlers.PLAYER_INTERACTION_MANAGER_FRAME_HIDE(kind) if kind == MAIL_INTERACTION then mailOpen = false end end
-handlers.PLAYER_LEAVING_WORLD = handlers.MAIL_CLOSED
+function handlers.PLAYER_LEAVING_WORLD() mailOpen = false end   -- nothing read while the world unloads
 
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",

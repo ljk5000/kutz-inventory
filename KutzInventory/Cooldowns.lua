@@ -263,12 +263,30 @@ function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
         if windowOpen then ReadWindow(false) end
     end)
 end
-function handlers.BAG_UPDATE_COOLDOWN() Soon("items", 2, function() ReadItems(true) end) end
+-- BAG_UPDATE_COOLDOWN fires on any item or ability cooldown, many in a fight: nothing without a tracked item in the
+-- bags or bank, and in combat one read once it ends
+local itemsAfterCombat = false
+local function ReadItemsNow() ReadItems(true) end
+local function Carried()
+    for id in pairs(ITEMS) do
+        local have = Plain(Try(GetItemCount, id, true))
+        if type(have) == "number" and have > 0 then return true end
+    end
+    return false
+end
+function handlers.BAG_UPDATE_COOLDOWN()
+    if waiting.items or not Carried() then return end
+    if Plain(Try(InCombatLockdown)) == true then itemsAfterCombat = true; return end
+    Soon("items", 2, ReadItemsNow)
+end
+function handlers.PLAYER_REGEN_ENABLED()
+    if itemsAfterCombat then itemsAfterCombat = false; Soon("items", 2, ReadItemsNow) end
+end
 handlers.PLAYER_LEAVING_WORLD = handlers.TRADE_SKILL_CLOSE
 
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "TRADE_SKILL_SHOW", "TRADE_SKILL_DATA_SOURCE_CHANGED", "NEW_RECIPE_LEARNED", "TRADE_SKILL_CLOSE",
-                     "TRADE_SKILL_LIST_UPDATE", "BAG_UPDATE_COOLDOWN", "PLAYER_LEAVING_WORLD" }) do
+                     "TRADE_SKILL_LIST_UPDATE", "BAG_UPDATE_COOLDOWN", "PLAYER_LEAVING_WORLD", "PLAYER_REGEN_ENABLED" }) do
     pcall(ev.RegisterEvent, ev, e)              -- an event this client lacks is simply skipped
 end
 -- only the player's casts where the client can filter them (the handler checks the unit either way)
