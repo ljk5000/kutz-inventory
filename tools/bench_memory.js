@@ -344,6 +344,19 @@ function loadInGame(savedText, now) {
   return { addonMs, savedMs, addonLoadedMs, loginMs, timersMs, dump, lastError };
 }
 
+// Only the load-time migrations: the addon loaded with the file, ADDON_LOADED, then \`after\` (Lua, e.g. what the
+// logout does), no login and no timers. -> the saved tables as Lua text. For tools/roundtrip.js.
+function migrateInGame(savedText, now, after = "") {
+  const L = lauxlib.luaL_newstate();
+  lualib.luaL_openlibs(L);
+  luaRun(L, prelude() + DUMP + `\nlocal base = ${Math.floor(now)} - 1700000000\ntime = function() return 1700000000 + base + math.floor(now) end\nNS = {}\n`, "=prelude");
+  luaRun(L, addonChunk(), "=addon");
+  luaRun(L, savedText, "=SavedVariables");
+  luaRun(L, `emit("ADDON_LOADED", "KutzInventory")`, "=ADDON_LOADED");
+  if (after) luaRun(L, after, "=after");
+  return luaRun(L, `return BENCH_DUMP()`, "=dump");
+}
+
 // a file's newest time: the bench's clock is set just after it, so nothing in it looks old or from the future
 function newestTime(parsed) {
   let best = 0;
@@ -450,5 +463,5 @@ function main() {
   }
 }
 
-module.exports = { makeFixture, writeSavedVariables, estimate, loadInGame, measure, NOW };
+module.exports = { makeFixture, writeSavedVariables, estimate, loadInGame, migrateInGame, measure, NOW };
 if (require.main === module) main();
