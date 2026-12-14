@@ -228,26 +228,39 @@ function PACKED.Each(text, sep, fn)              -- fn(i, field) for every field
         pos = at + 1
     end
 end
+-- The sizes below walk the string in place (no closure, no piece of it copied but a sub-list): Prune sizes every event.
 function PACKED.ListSize(k, text)               -- a packed needs or cost list: the list's size
-    local n = 2
-    PACKED.Each(text, PACKED.LIST, function(_, x)
-        if k == "needs" then n = n + #x + 3
+    local n, pos = 2, 1
+    while true do
+        local at = text:find(PACKED.LIST, pos, true)
+        local last = (at or #text + 1) - 1
+        if k == "needs" then n = n + (last - pos + 1) + 3
         else
-            local kind, id, num = x:match("^([ic])(.-)x(.*)$")
+            local kind, id, num = text:sub(pos, last):match("^([ic])(.-)x(.*)$")
             n = n + 1 + 2 + #id + (kind == "i" and 8 or 12) + #num + 5   -- { item = id, n = num } / { currency = .. }
         end
-    end)
-    return n
+        if not at then return n end
+        pos = at + 1
+    end
 end
-function PACKED.FieldsSize(text, keys, lists)    -- a packed table: 2, and each present field's value and key
-    local n = 2
-    PACKED.Each(text, PACKED.SEP, function(i, f)
+-- a packed table, text[from..to]: 2, and each present field's value and key
+function PACKED.FieldsSize(text, keys, lists, from, to)
+    local n, pos, i = 2, from or 1, 0
+    to = to or #text
+    while true do
+        local at = text:find(PACKED.SEP, pos, true)
+        if at and at > to then at = nil end
+        local last = (at or to + 1) - 1
+        i = i + 1
         local k = keys[i]
-        if f ~= "" and k then
-            n = n + (k == "won" and 5 or lists and lists[k] and PACKED.ListSize(k, f) or PACKED.TEXT[k] and #f + 2 or #f) + #k + 4
+        if k and last >= pos then
+            local len = last - pos + 1
+            n = n + (k == "won" and 5 or lists and lists[k] and PACKED.ListSize(k, text:sub(pos, last))
+                     or PACKED.TEXT[k] and len + 2 or len) + #k + 4
         end
-    end)
-    return n
+        if not at then return n end
+        pos = at + 1
+    end
 end
 function PACKED.Size(k, text, etype)             -- nil: not a packed field; etype: the event's type
     if not text:find(PACKED.SEP, 1, true) then return nil end
@@ -255,9 +268,13 @@ function PACKED.Size(k, text, etype)             -- nil: not a packed field; ety
     local keys, lists = PACKED.ITEM_KEYS, nil
     if etype == "vendor" then keys, lists = PACKED.VENDOR, PACKED.VENDOR_LISTS
     elseif etype == "trainer" then keys, lists = PACKED.ROW, PACKED.ROW_LISTS end
-    local n = 2
-    PACKED.Each(text, PACKED.ITEM, function(_, entry) n = n + 1 + PACKED.FieldsSize(entry, keys, lists) end)
-    return n
+    local n, pos = 2, 1
+    while true do
+        local at = text:find(PACKED.ITEM, pos, true)
+        n = n + 1 + PACKED.FieldsSize(text, keys, lists, pos, (at or #text + 1) - 1)
+        if not at then return n end
+        pos = at + 1
+    end
 end
 
 local function Size(v)
@@ -283,11 +300,11 @@ local function Size(v)
     return n
 end
 
-local function Prune(d, headroom)
+local function Prune(d, headroom, known)         -- known: each event's size by its place, counted already
     local now, keep, sizes, total, had = time(), {}, {}, 0, #d.events
-    for _, e in ipairs(d.events) do
+    for i, e in ipairs(d.events) do
         if type(e) == "table" and type(e.t) == "number" and e.t + K.MAX_AGE >= now then
-            local s = Size(e)
+            local s = known and known[i] or Size(e)
             keep[#keep + 1], sizes[#sizes + 1], total = e, s, total + s
         end
     end
@@ -306,7 +323,7 @@ local function Prune(d, headroom)
 end
 
 -- At load: the 30-day and 5000-event caps and anything that is not an event, without sizing each event (Prune does
--- that when the size is first needed, or 12 s after the load)
+-- that when the size is first needed; otherwise they are counted from 12 s after the load, see ADDON_LOADED)
 local function DropOld(d)
     local now, keep = time(), {}
     for _, e in ipairs(d.events) do
@@ -3799,9 +3816,27 @@ function handlers.ADDON_LOADED(name)
     DropOld(d)                                  -- bytes: counted when first needed, or by the Prune below
     pcall(pack.Run, d)
     PruneNpcs(d)
-    -- the events' sizes (the ~2 MB cap) are counted a little after the loading screen, not in it
-    local function Later() local now = DB(); if now and not bytes then Prune(now) end end
-    if C_Timer and C_Timer.After then C_Timer.After(12, Later) else Later() end
+    -- the events' sizes (the ~2 MB cap) are counted a little after the loading screen, not in it, and 250 events a
+    -- frame so no frame pays for all of them. Under the cap with nothing too old, Prune would keep every event: the
+    -- count is all it does; over the cap, Prune drops the oldest with the sizes counted here. An event aged out, or one
+    -- added or amended meanwhile (which counts them itself), is left to Prune.
+    local list, total, i, now, known = d.events, 0, 0, time(), {}
+    local function Step()
+        if bytes or DB() ~= d or d.events ~= list then return end
+        for _ = 1, 250 do
+            i = i + 1
+            local e = list[i]
+            if e == nil then
+                if total > K.MAX_BYTES then Prune(d, nil, known) else bytes = total end
+                return
+            end
+            if type(e) ~= "table" or type(e.t) ~= "number" or e.t + K.MAX_AGE < now then Prune(d); return end
+            known[i] = Size(e)
+            total = total + known[i]
+        end
+        C_Timer.After(0, Step)
+    end
+    if C_Timer and C_Timer.After then C_Timer.After(12, function() now = time(); Step() end) else Prune(d) end
     if d.on and d.agreed then Enable() end
 end
 

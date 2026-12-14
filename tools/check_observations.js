@@ -2184,6 +2184,35 @@ do
   print("OK   at most 5000 events, 30 days and ~2 MB; the oldest go first; a saved 'on' survives a reload")
 end
 
+-- 9b) after a load the events' sizes are counted a few steps at a time (250 events a frame), not in one frame: a saved
+-- file over ~2 MB is cut to the newest once the count is done; one under it keeps every event
+do
+  local function copy(v) if type(v) ~= "table" then return v end local o = {} for k, x in pairs(v) do o[k] = copy(x) end return o end
+  local big = {}
+  for i = 1, 2000 do big[i] = { link = "|Hitem:" .. (100000 + i) .. "|h[X]|h", n = 1, from = { MOB, 1 } } end
+  local b = fresh(); b.on()
+  for i = 1, 45 do b.s.units.target = nil; for _, s in ipairs(big) do s.from[1] = "Creature-0-1-0-1-7-" .. string.format("%X", i) end; b.loot(big) end
+  local saved, n = copy(b.db()), #b.events()
+  assert(n == 45, "under the cap to begin with: " .. n)
+  local list = {}
+  for round = 1, 2 do for i, e in ipairs(saved.events) do local x = copy(e); x.id = "r" .. round .. "-" .. i; list[#list + 1] = x end end
+  saved.events = list
+  local g = fresh({ db = saved })
+  assert(#g.events() == 90, "not sized at load: " .. #g.events())
+  for _ = 1, 10 do g.drain() end
+  local kept = g.events()
+  assert(#kept < 90 and #kept > 40 and kept[#kept].id == "r2-45" and kept[1].id:find("^r[12]%-") and kept[1].id ~= "r1-1",
+         "over the cap after the count: the oldest went, the newest stayed: " .. #kept .. " " .. tostring(kept[1].id))
+  local small = { v = 1, on = true, agreed = true, n = 600, prefix = "abc123", events = {} }
+  for i = 1, 600 do small.events[i] = { id = "abc123-" .. i, t = 1767225600 - 3600, type = "loot" } end
+  local m = fresh({ db = small })
+  for _ = 1, 10 do m.drain() end
+  assert(#m.events() == 600, "under the cap: every event kept after the count in steps: " .. #m.events())
+  m.loot({ item(5, 1, { MOB, 1 }) })
+  assert(#m.events() == 601, "and an event added after it is counted on top")
+  print("OK   after a load the events are sized 250 a frame from 12 s on: over ~2 MB the oldest go, under it all stay")
+end
+
 -- 9b) at rest (logout; ADDON_LOADED for an older save): each different who once in whoPool, where as one string;
 --     a packed event counts as the tables it stands for, so the caps do not move
 do
