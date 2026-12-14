@@ -262,7 +262,7 @@ local function Size(v)
 end
 
 local function Prune(d, headroom)
-    local now, keep, sizes, total = time(), {}, {}, 0
+    local now, keep, sizes, total, had = time(), {}, {}, 0, #d.events
     for _, e in ipairs(d.events) do
         if type(e) == "table" and type(e.t) == "number" and e.t + K.MAX_AGE >= now then
             local s = Size(e)
@@ -280,6 +280,7 @@ local function Prune(d, headroom)
         keep = out
     end
     d.events, bytes = keep, total
+    if #keep < had and st.Forget then st.Forget() end   -- the "seen before" indexes are built again from what is left
 end
 
 -- At load: the 30-day and 5000-event caps and anything that is not an event, without sizing each event (Prune does
@@ -566,9 +567,17 @@ local Sighting                                  -- (unit, open): the npcs summar
 local credit = { WINDOW = 6, SAW = 40, SESSION = 200, DEAD = 500, ROWS = 40, TYPES = { monster = "npc", item = "item", object = "object" },
                  saw = {}, dead = {}, ndead = 0, base = nil, want = {}, n = 0, scans = 0, token = 0, pending = false, petAt = -1000 }
 
+st.spellNames, st.nSpellNames = {}, 0          -- spell id -> its name, once the client gave one (never changes in a session)
 local function SpellName(id)
-    if C_Spell and C_Spell.GetSpellName then return Plain(Try(C_Spell.GetSpellName, id)) end
-    return Plain((Try(GetSpellInfo, id)))
+    local name = st.spellNames[id]
+    if name then return name end
+    if C_Spell and C_Spell.GetSpellName then name = Plain(Try(C_Spell.GetSpellName, id))
+    else name = Plain((Try(GetSpellInfo, id))) end
+    if type(id) == "number" and type(name) == "string" and name ~= "" then
+        if st.nSpellNames >= 500 then st.spellNames, st.nSpellNames = {}, 0 end
+        st.spellNames[id], st.nSpellNames = name, st.nSpellNames + 1
+    end
+    return name
 end
 
 local function GatherKind(spellId)
@@ -1074,11 +1083,14 @@ end
 st.pulled = {}                               -- creature GUIDs the group targeted alive when the encounter started
 
 local function GroupTargets()                   -- unit, creature GUID, dead? for this player's and the group's targets
-    local units, out = { "target", "focus", "mouseover" }, {}
-    for i = 1, 5 do units[#units + 1] = "boss" .. i end
-    if Try(IsInRaid) then for i = 1, 40 do units[#units + 1] = "raid" .. i .. "target" end
-    else for i = 1, 4 do units[#units + 1] = "party" .. i .. "target" end end
-    for _, unit in ipairs(units) do
+    if not K.RAID_UNITS then                    -- the unit names, built once
+        K.PARTY_UNITS, K.RAID_UNITS = { "target", "focus", "mouseover" }, { "target", "focus", "mouseover" }
+        for i = 1, 5 do K.PARTY_UNITS[#K.PARTY_UNITS + 1], K.RAID_UNITS[#K.RAID_UNITS + 1] = "boss" .. i, "boss" .. i end
+        for i = 1, 4 do K.PARTY_UNITS[#K.PARTY_UNITS + 1] = "party" .. i .. "target" end
+        for i = 1, 40 do K.RAID_UNITS[#K.RAID_UNITS + 1] = "raid" .. i .. "target" end
+    end
+    local out = {}
+    for _, unit in ipairs(Try(IsInRaid) and K.RAID_UNITS or K.PARTY_UNITS) do
         local guid = Plain(Try(UnitGUID, unit))
         if FromGuid(guid) == "npc" then out[#out + 1] = { guid = guid, dead = Plain(Try(UnitIsDead, unit)) and true } end
     end
@@ -1614,7 +1626,7 @@ function trainer.Sig(rows, rx)
         parts[i] = tostring(r.name) .. "/" .. tostring(r.rank or "") .. ":" .. tostring(r.cost) .. ":" .. tostring(r.lv or "")
                    .. ":" .. tostring(r.skillReq or "")
     end
-    return table.concat(parts, ",") .. "|" .. tostring(rx)
+    return gameText.Checksum(table.concat(parts, ",") .. "|" .. tostring(rx))   -- 16 characters, not the whole list
 end
 
 function trainer.SeenIndex()
@@ -2755,6 +2767,7 @@ function qx.Standings(ids, names)
     if type(R.GetNumFactions) ~= "function" or type(R.GetFactionDataByIndex) ~= "function" then return nil end
     local closed, opened = {}, false
     local function count() return math.min(Int((Try(R.GetNumFactions))) or 0, qx.FACTIONS) end
+    ns.readingReps = true                       -- KutzInventory.lua: the UPDATE_FACTION our own header toggling fires is ignored
     local ok, read = pcall(function()
         local i, n = 1, count()
         while i <= n do
@@ -2781,6 +2794,7 @@ function qx.Standings(ids, names)
     if opened then                              -- put the list back the way it was, from the bottom up, row by row
         for i = count(), 1, -1 do pcall(close, i) end
     end
+    ns.readingReps = nil
     return ok and read and out or nil
 end
 
@@ -2847,9 +2861,14 @@ function pet.Is(spellId, id)                    -- this spell id, or a spell of 
     return type(name) == "string" and name ~= "" and name == want
 end
 
-function pet.Hunter()
-    local _, file, id = Try(UnitClass, "player")
-    return Plain(file) == "HUNTER" or Int(id) == 3
+function pet.Hunter()                           -- the class, read once the client gave it
+    if pet.hunter == nil then
+        local _, file, id = Try(UnitClass, "player")
+        file, id = Plain(file), Int(id)
+        if type(file) ~= "string" and not id then return false end
+        pet.hunter = file == "HUNTER" or id == 3
+    end
+    return pet.hunter
 end
 
 function pet.Guid()                             -- the pet's GUID now, to tell this pet from another; never stored
@@ -3423,7 +3442,7 @@ function handlers.CHAT_MSG_LOOT(text) text = Plain(text); roll.Won(text); credit
 function handlers.UNIT_HEALTH(unit)
     local dead = type(unit) == "string" and unit ~= "player" and Plain(Try(UnitIsDead, unit)) == true   -- read once
     if dead then credit.Died(unit) end
-    local died = ns.Facts and ns.Facts.Died     -- Facts.lua: kills per day, also for corpses nobody loots
+    local died = dead and ns.Facts and ns.Facts.Died   -- Facts.lua: kills per day, also for corpses nobody loots
     if died then pcall(died, unit) end
     if dead then kr.Died(unit) end
 end
@@ -3595,18 +3614,30 @@ local RECORDING = { "LOOT_READY", "LOOT_OPENED", "LOOT_CLOSED",
                     "UNIT_HEALTH", "QUEST_WATCH_UPDATE", "UNIT_QUEST_LOG_CHANGED", "UNIT_SPELLCAST_SENT",
                     "UNIT_SPELLCAST_CHANNEL_STOP", "CHAT_MSG_COMBAT_FACTION_CHANGE", "PLAYER_ENTERING_WORLD" }
 
+-- These fire for every unit in sight; each handler wants only the player's, so the client is asked for those alone
+K.PLAYER_ONLY = { UNIT_SPELLCAST_START = true, UNIT_SPELLCAST_SUCCEEDED = true, UNIT_SPELLCAST_CHANNEL_START = true,
+                  UNIT_SPELLCAST_INTERRUPTED = true, UNIT_SPELLCAST_CHANNEL_STOP = true, UNIT_SPELLCAST_SENT = true,
+                  UNIT_PET = true, UNIT_QUEST_LOG_CHANGED = true }
+
 local ev = CreateFrame("Frame")
 st.hookedBags = false
+
+-- Forget the "seen before" indexes built from the saved events (Prune dropped some): built again on their next use
+function st.Forget() st.opened, qx.texted, trainer.seen, taxi.seen, taxi.flown = nil, nil, nil, nil, nil end
 
 local function Enable()
     flag.Reset()
     for _, e in ipairs(RECORDING) do
-        local ok, err = pcall(ev.RegisterEvent, ev, e)   -- an event this client lacks is simply skipped
+        local ok, err = false, nil
+        if K.PLAYER_ONLY[e] and type(ev.RegisterUnitEvent) == "function" then ok, err = pcall(ev.RegisterUnitEvent, ev, e, "player") end
+        if not ok then ok, err = pcall(ev.RegisterEvent, ev, e) end   -- an event this client lacks is simply skipped
         if e == "QUEST_TURNED_IN" then qx.haveTurnedInEvent = ok and err ~= false end
     end
     for e in pairs(line.kinds) do pcall(ev.RegisterEvent, ev, e) end
     if not st.hookedBags and type(hooksecurefunc) == "function" and C_Container and type(C_Container.UseContainerItem) == "function" then
         st.hookedBags = pcall(hooksecurefunc, C_Container, "UseContainerItem", function(bag, slot)
+            local d = DB()
+            if not (d and d.on and d.agreed) then return end   -- hooks stay once set: nothing while tracking is off
             bag, slot = Plain(bag), Int(slot, 1)
             local info = type(bag) == "number" and slot and Plain(Try(C_Container.GetContainerItemInfo, bag, slot))
             local id = type(info) == "table" and gameText.Id(info.itemID)
@@ -3619,6 +3650,8 @@ local function Enable()
     if not de.hooked and type(hooksecurefunc) == "function" and C_Container and type(C_Container.PickupContainerItem) == "function"
         and type(C_Container.GetContainerItemInfo) == "function" then
         de.hooked = pcall(hooksecurefunc, C_Container, "PickupContainerItem", function(bag, slot)
+            local d = DB()
+            if not (d and d.on and d.agreed) then return end
             bag, slot = Plain(bag), Int(slot, 1)
             local info = type(bag) == "number" and slot and Plain(Try(C_Container.GetContainerItemInfo, bag, slot))
             de.Aim(type(info) == "table" and gameText.Id(info.itemID) or nil)
@@ -3676,7 +3709,9 @@ ev:SetScript("OnEvent", function(_, event, ...)
     if not h then return end
     if event == "UNIT_HEALTH" then              -- many a second in a group: group members and the player are never evidence
         local unit = ...
-        if type(unit) ~= "string" or unit == "player" or unit == "pet" or unit:find("^party") or unit:find("^raid") then return end
+        if type(unit) ~= "string" then return end
+        local head = unit:sub(1, 4)             -- party*, raid*, player; targettarget / focustarget: a creature seen as itself too
+        if head == "part" or head == "raid" or head == "play" or unit == "pet" or unit == "targettarget" or unit == "focustarget" then return end
     end
     local d = DB()
     if event ~= "ADDON_LOADED" and event ~= "PLAYER_LOGOUT" and not (d and d.on and d.agreed) then return end

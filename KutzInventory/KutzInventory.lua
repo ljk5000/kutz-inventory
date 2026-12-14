@@ -444,13 +444,13 @@ local function ScanIdentity()
     me.name, me.surname = PlayerName()
     local realm = RealmName()
     if realm ~= "" or type(me.realm) ~= "string" then me.realm = realm end -- never blank a realm we know
-    local className, classFile = UnitClass("player")
-    me.class, me.classFile = className, classFile
-    me.race, me.faction = UnitRace("player"), UnitFactionGroup("player")
-    me.level = Plain(UnitLevel("player"))
-    me.sex = Plain(UnitSex("player"))
+    local className, classFile = Try(UnitClass, "player")
+    me.class, me.classFile = Plain(className) or me.class, Plain(classFile) or me.classFile
+    me.race, me.faction = Plain((Try(UnitRace, "player"))) or me.race, Plain((Try(UnitFactionGroup, "player"))) or me.faction
+    me.level = Plain((Try(UnitLevel, "player")))
+    me.sex = Plain((Try(UnitSex, "player")))
     ScanGuild()
-    me.guid = Plain(UnitGUID("player"))
+    me.guid = Plain((Try(UnitGUID, "player")))
     local spec = Try(GetSpecialization)
     if spec then
         local _, specName, _, _, role = Try(GetSpecializationInfo, spec)
@@ -552,11 +552,12 @@ local function ScanCurrencies()
     local list = {}
     for i = 1, (Try(C_CurrencyInfo.GetCurrencyListSize) or 0) do
         local c = Try(C_CurrencyInfo.GetCurrencyListInfo, i)
-        if c and not c.isHeader and c.name then
-            local link = Try(C_CurrencyInfo.GetCurrencyListLink, i)
-            list[#list + 1] = { name = c.name, id = link and tonumber(link:match("currency:(%d+)")) or nil,
-                                quantity = Plain(c.quantity), max = Plain(c.maxQuantity), icon = c.iconFileID,
-                                account = c.isAccountWide or nil }
+        local name = type(c) == "table" and Plain(c.isHeader) ~= true and Plain(c.name)
+        if type(name) == "string" then
+            local link = Plain(Try(C_CurrencyInfo.GetCurrencyListLink, i))
+            list[#list + 1] = { name = name, id = type(link) == "string" and tonumber(link:match("currency:(%d+)")) or nil,
+                                quantity = Plain(c.quantity), max = Plain(c.maxQuantity), icon = Plain(c.iconFileID),
+                                account = Plain(c.isAccountWide) or nil }
         end
     end
     me.currencies = list
@@ -598,13 +599,16 @@ local function ScanSpells()
     local list = {}
     for line = 1, (Try(B.GetNumSpellBookSkillLines) or 0) do
         local info = Try(B.GetSpellBookSkillLineInfo, line)
-        if info and not info.shouldHide then
-            for slot = info.itemIndexOffset + 1, info.itemIndexOffset + info.numSpellBookItems do
+        local offset, count = type(info) == "table" and Plain(info.itemIndexOffset), type(info) == "table" and Plain(info.numSpellBookItems)
+        if type(offset) == "number" and type(count) == "number" and Plain(info.shouldHide) ~= true then
+            for slot = offset + 1, offset + count do
                 local s = Try(B.GetSpellBookItemInfo, slot, bank)
-                if s and (spellType == nil or s.itemType == spellType) and s.name then
-                    list[#list + 1] = { name = Plain(s.name), rank = Plain(s.subName ~= "" and s.subName or nil),
+                local name = type(s) == "table" and (spellType == nil or Plain(s.itemType) == spellType) and Plain(s.name)
+                if type(name) == "string" then
+                    local rank = Plain(s.subName)
+                    list[#list + 1] = { name = name, rank = rank ~= "" and rank or nil,
                                         spellID = Plain(s.spellID), tab = Plain(info.name), icon = Plain(s.iconID),
-                                        passive = s.isPassive or nil, offSpec = s.isOffSpec or nil }
+                                        passive = Plain(s.isPassive) or nil, offSpec = Plain(s.isOffSpec) or nil }
                 end
             end
         end
@@ -799,7 +803,7 @@ end
 -- header is opened on its own from the top down, so one nested in a collapsed header shows up next and is opened (and
 -- later closed) too; the headers are closed again from the bottom up also when the read fails part-way.
 ---------------------------------------------------------------------------
-local readingReps = false
+local repsWaiting = false                     -- a read asked for in combat: done when it ends
 
 local function RepCount(R) return math.min(tonumber(Plain(Try(R.GetNumFactions))) or 0, 1000) end
 local function RepHeaderKey(f)                                -- a header's factionID, else its name; nil: it is left alone
@@ -812,17 +816,18 @@ local function ReadReputation(R)
     local list, header, subHeader = {}, nil, nil
     for i = 1, RepCount(R) do
         local f = Try(R.GetFactionDataByIndex, i)
-        if f and f.name then
-            if f.isHeader and not f.isChild then header, subHeader = Plain(f.name), nil
-            elseif f.isHeader then subHeader = Plain(f.name) end
-            if not f.isHeader or f.isHeaderWithRep then
+        if type(f) == "table" and type(Plain(f.name)) == "string" then
+            local isHeader = Plain(f.isHeader) == true
+            if isHeader and Plain(f.isChild) ~= true then header, subHeader = Plain(f.name), nil
+            elseif isHeader then subHeader = Plain(f.name) end
+            if not isHeader or Plain(f.isHeaderWithRep) == true then
                 local rep = {
                     factionID = Plain(f.factionID), name = Plain(f.name), group = header, subGroup = subHeader,
                     reaction = Plain(f.reaction), standing = Plain(_G["FACTION_STANDING_LABEL" .. tostring(f.reaction)]),
                     value = Plain(f.currentStanding), min = Plain(f.currentReactionThreshold), max = Plain(f.nextReactionThreshold),
-                    atWar = f.atWarWith or nil, accountWide = f.isAccountWide or nil, watched = f.isWatched or nil,
+                    atWar = Plain(f.atWarWith) or nil, accountWide = Plain(f.isAccountWide) or nil, watched = Plain(f.isWatched) or nil,
                 }
-                if R.IsFactionParagon and Try(R.IsFactionParagon, f.factionID) then
+                if R.IsFactionParagon and rep.factionID and Plain(Try(R.IsFactionParagon, rep.factionID)) == true then
                     local cur, threshold, _, pending = Try(R.GetFactionParagonInfo, f.factionID)
                     rep.paragon = { value = Plain(cur), threshold = Plain(threshold), rewardPending = pending or nil }
                 end
@@ -843,7 +848,8 @@ end
 local function ScanReputation()
     local R = C_Reputation
     if not (R and R.GetNumFactions and R.GetFactionDataByIndex) then return end
-    readingReps = true
+    if type(InCombatLockdown) == "function" and Plain(Try(InCombatLockdown)) ~= false then repsWaiting = true; return end
+    repsWaiting, ns.readingReps = false, true
     local opened = {}                                         -- keys of the headers the player had collapsed
     local ok, list = pcall(function()
         if type(R.ExpandFactionHeader) == "function" then     -- without it, only what the window shows is read
@@ -869,7 +875,7 @@ local function ScanReputation()
         end
         for i = RepCount(R), 1, -1 do pcall(close, i) end     -- from the bottom up, so indexes don't shift; row by row
     end
-    readingReps = false
+    ns.readingReps = nil
     if not ok then error(list, 0) end
     me.reputation = list
     me.updated.reputation = time()
@@ -1183,11 +1189,12 @@ function legacy.Count(v)
     if type(v) == "number" and v >= 0 and v <= 2147483647 and v == math.floor(v) then return v end
 end
 
+legacy.DAYS = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
 function legacy.Date(month, day, year)        -- returns 5-7: month, day, years since 2000; nil unless a real date
     month, day, year = legacy.Count(month), legacy.Count(day), legacy.Count(year)
     if not (month and day and year) or month < 1 or month > 12 or day < 1 or year > 99 then return nil end
     year = 2000 + year
-    local days = ({ 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 })[month]
+    local days = legacy.DAYS[month]
     if month == 2 and year % 4 == 0 then days = 29 end          -- 2000-2099: every fourth year
     if day > days then return nil end
     return string.format("%04d-%02d-%02d", year, month, day)
@@ -1311,10 +1318,15 @@ local function TraitTalents()
     for _, treeID in ipairs(config.treeIDs) do
         local infos = Try(C_Traits.GetGroupDisplayInfoByTreeID, treeID) or {}
         local ids = {}
-        for _, g in ipairs(infos) do ids[#ids + 1] = g.groupID; groupName[g.groupID] = Plain(g.displayName) end
+        if type(infos) ~= "table" then infos = {} end
+        for _, g in ipairs(infos) do
+            local id = type(g) == "table" and Plain(g.groupID)
+            if id ~= nil and id ~= false then ids[#ids + 1] = id; groupName[id] = Plain(g.displayName) end
+        end
         local points = {}
         for _, gc in ipairs((#ids > 0 and Try(C_Traits.GetGroupCurrencyInfo, configID, ids)) or {}) do
-            points[gc.traitNodeGroupID] = gc.currencyInfos
+            local id = type(gc) == "table" and Plain(gc.traitNodeGroupID)
+            if id ~= nil and id ~= false then points[id] = gc.currencyInfos end
         end
         for _, g in ipairs(infos) do
             local entry = { groupID = g.groupID, treeID = treeID, name = Plain(g.displayName), order = Plain(g.orderIndex) }
@@ -1328,7 +1340,7 @@ local function TraitTalents()
     end
     local spec = Try(GetSpecialization)
     local specID = spec and Try(GetSpecializationInfo, spec)
-    if specID and C_ClassTalents.GetLastSelectedSavedConfigID then
+    if specID and C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID then
         local saved = Try(C_ClassTalents.GetLastSelectedSavedConfigID, specID)
         local info = saved and Try(C_Traits.GetConfigInfo, saved)
         t.loadout = info and Plain(info.name)
@@ -1489,9 +1501,10 @@ end
 local ev = CreateFrame("Frame")
 local statsWaiting = false
 
-local function WantStats()
+local function ReadStats() if ScanStats() then statsWaiting = false end end
+local function WantStats()                      -- UNIT_STATS and friends: many a second in combat, one read per 2 s
     statsWaiting = true
-    Soon("stats", function() if ScanStats() then statsWaiting = false end end, 2)
+    Soon("stats", ReadStats, 2)
 end
 
 local function SetBankOpen(open)
@@ -1617,7 +1630,11 @@ function handlers.PLAYER_LOGIN()
                          "TRAINER_SHOW", "TRAINER_UPDATE", "UNIT_STATS", "UNIT_RESISTANCES", "UNIT_ATTACK_POWER",
                          "UNIT_RANGED_ATTACK_POWER", "COMBAT_RATING_UPDATE",
                          "RECEIVED_ACHIEVEMENT_LIST", "ACHIEVEMENT_EARNED", "CRITERIA_EARNED", "CRITERIA_UPDATE" }) do
-        pcall(ev.RegisterEvent, ev, e)            -- an event this client lacks is simply skipped
+        -- the UNIT_ ones fire for every unit in sight; their handlers want the player's alone, so only those are asked for
+        local unitOnly = e:sub(1, 5) == "UNIT_" and type(ev.RegisterUnitEvent) == "function"
+        if not (unitOnly and pcall(ev.RegisterUnitEvent, ev, e, "player")) then
+            pcall(ev.RegisterEvent, ev, e)        -- an event this client lacks is simply skipped
+        end
     end
     for _, name in ipairs({ "Logout", "Quit", "ReloadUI" }) do
         if type(_G[name]) == "function" and type(hooksecurefunc) == "function" then
@@ -1628,11 +1645,16 @@ function handlers.PLAYER_LOGIN()
 end
 
 function handlers.BAG_UPDATE(bag) if type(bag) == "number" then dirtyBags[bag] = true end end
-function handlers.BAG_UPDATE_DELAYED() if not worldLeaving and not loggingOut and next(dirtyBags) then ScanBags() end end
+function handlers.BAG_UPDATE_DELAYED()
+    if worldLeaving or loggingOut or not next(dirtyBags) then return end
+    if Plain(Try(InCombatLockdown)) == true then Soon("bags", ScanBags, 3) else ScanBags() end   -- loot in combat: one read
+end
 function handlers.PLAYERBANKSLOTS_CHANGED() if bankOpen then Soon("bags", ScanBags, 0.5, true) end end
 function handlers.PLAYER_EQUIPMENT_CHANGED() Soon("gear", ScanGear, 1); WantStats() end
 function handlers.UNIT_INVENTORY_CHANGED(unit) if unit == "player" then Soon("gear", ScanGear, 1) end end
-function handlers.UPDATE_INVENTORY_DURABILITY() Soon("gear", ScanGear, 0.5) end
+function handlers.UPDATE_INVENTORY_DURABILITY()   -- every hit taken in combat: one read a few seconds later then
+    Soon("gear", ScanGear, Plain(Try(InCombatLockdown)) == true and 5 or 0.5)
+end
 function handlers.PLAYER_MONEY()
     if loggingOut or worldLeaving then return end
     if not ScanWallet(true) then Soon("wallet", ScanWallet, 3) end
@@ -1653,7 +1675,7 @@ handlers.TRADE_SKILL_DATA_SOURCE_CHANGED = handlers.TRADE_SKILL_SHOW
 handlers.NEW_RECIPE_LEARNED = ReadRecipesNow
 function handlers.TRADE_SKILL_CLOSE() tradeSkillOpen = false end
 function handlers.TRADE_SKILL_LIST_UPDATE() Soon("recipes", ScanRecipes, 2) end
-function handlers.UPDATE_FACTION() if not readingReps then Soon("reps", ScanReputation, 5) end end   -- fires on every rep gain
+function handlers.UPDATE_FACTION() if not ns.readingReps then Soon("reps", ScanReputation, 5) end end   -- fires on every rep gain
 function handlers.PLAYER_PVP_KILLS_CHANGED() Soon("pvp", ScanPvP, 5) end
 handlers.HONOR_XP_UPDATE = handlers.PLAYER_PVP_KILLS_CHANGED
 handlers.PVP_RATED_STATS_UPDATE = handlers.PLAYER_PVP_KILLS_CHANGED
@@ -1680,6 +1702,7 @@ handlers.CHARACTER_POINTS_CHANGED = handlers.TRAIT_CONFIG_UPDATED
 function handlers.PLAYER_REGEN_ENABLED()
     if statsWaiting then WantStats() end
     if questsWaiting then Soon("quests", ScanQuestLog, 1) end
+    if repsWaiting then Soon("reps", ScanReputation, 2) end
     Soon("statistics", ScanStatistics, 5)               -- does nothing if read less than 10 minutes ago
     if legacy.waiting then legacy.Want(5) end
 end
@@ -1791,9 +1814,18 @@ SlashCmdList.KUTZINVENTORY = function(msg)
     -- /kinv perf: item facts held and waiting, and the time Facts.lua used per frame
     if ns.Facts and ns.Facts.Command and ns.Facts.Command(msg) then return end
     if msg == "scan" then
-        ScanIdentity(); ScanWallet(); ScanBags(true); ScanGear(); ScanProfessions(); ScanCurrencies(); ScanTalents(); ScanSkills(); ScanSpells(); ScanStats(); ScanGuildBankTab(); ScanRecipes(true)
-        ScanReputation(); ScanPvP(); ScanStatistics(true); ScanQuestLog(); legacy.Scan()
-        print("|cffd8b84aKutzInventory|r: everything rescanned. It reaches the file on /reload or logout.")
+        local failed, combat = {}, Plain(Try(InCombatLockdown)) == true
+        for _, part in ipairs({ { "identity", ScanIdentity }, { "wallet", ScanWallet }, { "bags", ScanBags, true }, { "gear", ScanGear },
+                                { "professions", ScanProfessions }, { "currencies", ScanCurrencies }, { "talents", ScanTalents },
+                                { "skills", ScanSkills }, { "spells", ScanSpells }, { "stats", ScanStats }, { "guild bank", ScanGuildBankTab },
+                                { "recipes", ScanRecipes, true }, { "reputation", ScanReputation }, { "pvp", ScanPvP },
+                                { "statistics", ScanStatistics, true }, { "quest log", ScanQuestLog }, { "legacy challenges", legacy.Scan } }) do
+            local ok, err = pcall(part[2], part[3])
+            if not ok then failed[#failed + 1] = part[1]; db.lastError = part[1] .. ": " .. tostring(err) end
+        end
+        print("|cffd8b84aKutzInventory|r: " .. (#failed == 0 and "everything rescanned" or ("rescanned, except " .. table.concat(failed, ", ")
+              .. " (an error: /kinv shows the last one)")) .. (combat and "; in combat the stats, statistics, reputation and a quest log with "
+              .. "closed headers wait for its end" or "") .. ". It reaches the file on /reload or logout.")
         return
     end
     print("|cffd8b84aKutzInventory|r — saved to disk on /reload or logout. |cffaaaaaa/kinv scan|r rescans now, |cffaaaaaa/kinv ah|r (at the auction house) records every item's price, |cffaaaaaa/kinv ah slow|r searches your crafting items one by one, |cffaaaaaa/kinv raid|r lists the cr0m raids you track" .. (ns.ForgetCommand and ", |cffaaaaaa/kinv forget|r sets a deleted character's record aside" or "") .. (ns.ObsCommand and ", |cffaaaaaa/kinv track|r says whether drop tracking is on" or "") .. (ns.Facts and ", |cffaaaaaa/kinv perf|r says what reading item facts costs per frame" or "") .. ".")
