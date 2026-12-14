@@ -46,7 +46,9 @@ local function Try(fn, ...)
     local ok, a, b, c, d, e, f, g, h, i, j, k, l = pcall(fn, ...)
     if ok then return a, b, c, d, e, f, g, h, i, j, k, l end
 end
-local function Say(msg) print("|cffd8b84aKutzInventory|r: " .. msg) end
+local function Say(msg)
+    if ns.Say then ns.Say(msg) else print("|cffd8b84aKutzInventory|r: " .. msg) end
+end
 
 -- Before 1.3.0 the AH prices were one account-wide table keyed by item ID. Move them to their house, if we can tell.
 local function MigrateLegacyAH(p, chars)
@@ -348,6 +350,180 @@ local Clock = type(debugprofilestop) == "function" and debugprofilestop or nil
 local runner = CreateFrame("Frame")
 runner:Hide()
 
+---------------------------------------------------------------------------
+-- AH scan progress strip (lazily built onto AuctionHouseFrame on first scan)
+---------------------------------------------------------------------------
+local strip, stripLast, stripHideGen = nil, 0, 0
+local STRIP_H, STRIP_BAR_W = 28, 170
+local Finish
+
+local function StripFont(fs, size)
+    local f = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
+    fs:SetFont(f, size, "")
+    if fs.GetFont and not fs:GetFont() then fs:SetFont("Fonts\\FRIZQT__.TTF", size, "") end
+    if fs.SetShadowColor then fs:SetShadowColor(0, 0, 0, 0.85) end
+    if fs.SetShadowOffset then fs:SetShadowOffset(1, -1) end
+end
+
+local function SetStripBar(frac, pulse, r, g, b)
+    if not strip then return end
+    strip.fill:SetColorTexture(r, g, b, 1)
+    strip.fill:ClearAllPoints()
+    if pulse then
+        local pos = ((GetTime() * 0.9) % 1.4) - 0.4
+        local left = math.max(0, math.min(1, pos)) * STRIP_BAR_W
+        local right = math.max(0, math.min(1, pos + 0.4)) * STRIP_BAR_W
+        strip.fill:SetPoint("TOPLEFT", strip.track, "TOPLEFT", left, 0)
+        strip.fill:SetPoint("BOTTOMLEFT", strip.track, "BOTTOMLEFT", left, 0)
+        strip.fill:SetWidth(math.max(1, right - left))
+    else
+        local p = math.max(0, math.min(1, frac or 0))
+        strip.fill:SetPoint("TOPLEFT", strip.track, "TOPLEFT", 0, 0)
+        strip.fill:SetPoint("BOTTOMLEFT", strip.track, "BOTTOMLEFT", 0, 0)
+        strip.fill:SetWidth(math.max(1, math.floor(STRIP_BAR_W * p + 0.5)))
+    end
+end
+
+local function EnsureStrip()
+    if strip then return strip end
+    local ah = AuctionHouseFrame
+    if type(ah) ~= "table" or type(ah.IsShown) ~= "function" then return nil end
+    local ok, f = pcall(CreateFrame, "Frame", nil, ah)
+    if not ok or type(f) ~= "table" then return nil end
+    strip = f
+    f:SetHeight(STRIP_H)
+    f:SetPoint("BOTTOMLEFT", ah, "TOPLEFT", 0, 2)
+    f:SetPoint("BOTTOMRIGHT", ah, "TOPRIGHT", 0, 2)
+    if f.SetFrameStrata then f:SetFrameStrata("HIGH") end
+
+    local bg = f:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(f)
+    bg:SetColorTexture(0.045, 0.05, 0.07, 0.96)
+
+    local bTop = f:CreateTexture(nil, "BORDER")
+    bTop:SetPoint("TOPLEFT"); bTop:SetPoint("TOPRIGHT"); bTop:SetHeight(1)
+    bTop:SetColorTexture(1.00, 0.82, 0.00, 0.85)
+    local bBot = f:CreateTexture(nil, "BORDER")
+    bBot:SetPoint("BOTTOMLEFT"); bBot:SetPoint("BOTTOMRIGHT"); bBot:SetHeight(1)
+    bBot:SetColorTexture(0.15, 0.16, 0.22, 1)
+    local bLeft = f:CreateTexture(nil, "BORDER")
+    bLeft:SetPoint("TOPLEFT"); bLeft:SetPoint("BOTTOMLEFT"); bLeft:SetWidth(1)
+    bLeft:SetColorTexture(0.15, 0.16, 0.22, 1)
+    local bRight = f:CreateTexture(nil, "BORDER")
+    bRight:SetPoint("TOPRIGHT"); bRight:SetPoint("BOTTOMRIGHT"); bRight:SetWidth(1)
+    bRight:SetColorTexture(0.15, 0.16, 0.22, 1)
+
+    local stop = CreateFrame("Button", nil, f)
+    stop:SetWidth(54); stop:SetHeight(20)
+    stop:SetPoint("RIGHT", f, "RIGHT", -8, 0)
+    local sBg = stop:CreateTexture(nil, "BACKGROUND")
+    sBg:SetAllPoints(stop)
+    sBg:SetColorTexture(0.14, 0.11, 0.13, 1)
+    local sLabel = stop:CreateFontString(nil, "OVERLAY")
+    StripFont(sLabel, 11)
+    sLabel:SetPoint("CENTER")
+    sLabel:SetText("Stop")
+    sLabel:SetTextColor(0.95, 0.45, 0.45, 1)
+    stop.bg, stop.label = sBg, sLabel
+    stop:SetScript("OnEnter", function(self)
+        if not (scan.full and scan.full.saving) then self.bg:SetColorTexture(0.28, 0.12, 0.14, 1) end
+    end)
+    stop:SetScript("OnLeave", function(self) self.bg:SetColorTexture(0.14, 0.11, 0.13, 1) end)
+    stop:SetScript("OnClick", function()
+        if scan.queue and not (scan.full and scan.full.saving) then
+            scan.full = nil
+            Finish("stopped", true)
+        end
+    end)
+    f.stop = stop
+
+    local track = CreateFrame("Frame", nil, f)
+    track:SetWidth(STRIP_BAR_W); track:SetHeight(10)
+    track:SetPoint("RIGHT", stop, "LEFT", -10, 0)
+    local tBg = track:CreateTexture(nil, "BACKGROUND")
+    tBg:SetAllPoints(track)
+    tBg:SetColorTexture(0.075, 0.08, 0.11, 1)
+    local fill = track:CreateTexture(nil, "ARTWORK")
+    fill:SetColorTexture(1.00, 0.82, 0.00, 1)
+    f.track, f.fill = track, fill
+
+    local text = f:CreateFontString(nil, "OVERLAY")
+    StripFont(text, 12)
+    if text.SetJustifyH then text:SetJustifyH("LEFT") end
+    if text.SetWordWrap then text:SetWordWrap(false) end
+    text:SetTextColor(0.94, 0.95, 0.98, 1)
+    text:SetPoint("LEFT", f, "LEFT", 10, 0)
+    text:SetPoint("RIGHT", track, "LEFT", -10, 0)
+    f.text = text
+
+    f:Hide()
+    return f
+end
+
+local function UpdateStrip(force)
+    local s = EnsureStrip()
+    if not s then return end
+    local now = GetTime()
+    if not force and now - stripLast < 0.1 then return end
+    stripLast = now
+    stripHideGen = stripHideGen + 1
+    s:Show()
+    local f = scan.full
+    if f and f.saving then
+        local total = math.max(1, #(scan.queue or {}))
+        local done = math.min(total, math.max(0, (f.saveAt or 1) - 1))
+        s.text:SetText(string.format("|cffd8b84aKutzInventory|r  Saving prices: %d / %d", done, total))
+        SetStripBar(done / total, false, 1.00, 0.82, 0.00)
+        if s.stop.Disable then s.stop:Disable() end
+        if s.stop.SetAlpha then s.stop:SetAlpha(0.35) end
+        s.stop:Show()
+    elseif f and f.total then
+        local total = math.max(1, f.total)
+        local done = math.min(total, f.i or 0)
+        s.text:SetText(string.format("|cffd8b84aKutzInventory|r  Reading AH: %d / %d", done, total))
+        SetStripBar(done / total, false, 1.00, 0.82, 0.00)
+        if s.stop.Enable then s.stop:Enable() end
+        if s.stop.SetAlpha then s.stop:SetAlpha(1) end
+        s.stop:Show()
+    elseif f then
+        s.text:SetText("|cffd8b84aKutzInventory|r  Waiting for AH download...")
+        SetStripBar(nil, true, 1.00, 0.82, 0.00)
+        if s.stop.Enable then s.stop:Enable() end
+        if s.stop.SetAlpha then s.stop:SetAlpha(1) end
+        s.stop:Show()
+    elseif scan.queue then
+        local total = math.max(1, #scan.queue)
+        local done = math.min(total, scan.pos or 0)
+        s.text:SetText(string.format("|cffd8b84aKutzInventory|r  Scanning crafting: %d / %d", done, total))
+        SetStripBar(done / total, false, 1.00, 0.82, 0.00)
+        if s.stop.Enable then s.stop:Enable() end
+        if s.stop.SetAlpha then s.stop:SetAlpha(1) end
+        s.stop:Show()
+    end
+end
+
+local function FinishStrip(label, ok)
+    if not strip then return end
+    stripHideGen = stripHideGen + 1
+    local gen = stripHideGen
+    strip:Show()
+    strip.stop:Hide()
+    if ok then
+        strip.text:SetText("|cff38d98cKutzInventory|r  " .. label)
+        SetStripBar(1, false, 0.22, 0.85, 0.55)
+    else
+        strip.text:SetText("|cffffad2eKutzInventory|r  " .. label)
+        SetStripBar(1, false, 1.00, 0.68, 0.18)
+    end
+    if C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(2.5, function()
+            if strip and stripHideGen == gen and not scan.queue and not scan.full then
+                strip:Hide()
+            end
+        end)
+    end
+end
+
 local PRICE_SORT = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
 
 -- The game's own item class / subclass (what the AH categories are built from) and, for gear, its equip slot
@@ -454,7 +630,7 @@ local function ReadItem(itemKey)
 end
 
 -- stopped = the scan ended early (AH closed, or /kinv ah again). complete = every queued item answered.
-local function Finish(why, stopped)
+Finish = function(why, stopped)
     runner:Hide()
     if scan.queue then
         local answered = scan.found + scan.none
@@ -481,6 +657,9 @@ local function Finish(why, stopped)
         Say(string.format("AH scan %s: %d of %d items checked, %d listed, %d not on the AH%s. Saved on /reload or logout.",
             why or "done", answered, #scan.queue, scan.found, scan.none,
             scan.timedOut > 0 and string.format(", %d gave no answer (not recorded)", scan.timedOut) or ""))
+        local label = stopped and ("AH scan " .. (why or "stopped"))
+            or string.format("AH scan done: %d items (%d listed)", answered, scan.found)
+        FinishStrip(label, not stopped)
     end
     scan.queue, scan.waitingFor, scan.startedAt = nil, nil, nil
 end
@@ -634,23 +813,25 @@ runner:SetScript("OnUpdate", function(_, elapsed)
             scan.full = nil
             Finish(string.format("done, but %d listings could not be read (prices saved, scan marked incomplete)", scan.badRows), true)
         end
+        if scan.queue then UpdateStrip() end
         return
     end
     if scan.waitingFor then
         scan.waited = scan.waited + elapsed
-        if scan.waited < 4 then return end
+        if scan.waited < 4 then UpdateStrip(); return end
         scan.timedOut = scan.timedOut + 1                   -- no answer: unknown, so nothing is recorded for it
         scan.waitingFor = nil
     end
-    if AH.IsThrottledMessageSystemReady and not Try(AH.IsThrottledMessageSystemReady) then return end
+    if AH.IsThrottledMessageSystemReady and not Try(AH.IsThrottledMessageSystemReady) then UpdateStrip(); return end
     scan.pos = scan.pos + 1
     local id = scan.queue[scan.pos]
     if not id then Finish(); return end
     local key = Try(AH.MakeItemKey, id)
-    if not key then return end
+    if not key then UpdateStrip(); return end
     scan.waitingFor, scan.waited = id, 0
     Try(AH.SendSearchQuery, key, PRICE_SORT, false)
-    if scan.pos % 25 == 0 then Say(string.format("AH scan: %d / %d ...", scan.pos, #scan.queue)) end
+    if scan.pos % 25 == 0 and not (strip and strip:IsShown()) then Say(string.format("AH scan: %d / %d ...", scan.pos, #scan.queue)) end
+    UpdateStrip()
 end)
 
 StartSlow = function(queue)
@@ -658,6 +839,7 @@ StartSlow = function(queue)
     scan.method, scan.startedAt = "search", scan.startedAt or time()
     Say(string.format("AH scan of %d crafting items, one search each (about %d s). /kinv ah again stops it.", #queue, math.ceil(#queue * 0.6)))
     runner:Show()
+    UpdateStrip(true)
 end
 
 local function LastFull() local p = P(); return p and p.lastFull or 0 end
@@ -684,6 +866,7 @@ local function StartAH(slow, all)
         Try(AH.ReplicateItems)
         Say("reading the whole auction house, every item (a few seconds)...")
         runner:Show()
+        UpdateStrip(true)
         return
     end
     scan.startedAt = time()
@@ -711,6 +894,7 @@ local function StartAH(slow, all)
     Try(AH.ReplicateItems)
     Say(string.format("reading the whole auction house for %d crafting items (a few seconds)...", #queue))
     runner:Show()
+    UpdateStrip(true)
 end
 ns.StartAH = StartAH
 
@@ -746,7 +930,9 @@ ev:SetScript("OnEvent", function(_, event, a)
         local realm = ns.RealmName and ns.RealmName() or Plain(Try(GetRealmName)) -- the saved name when the game gives none
         scan.house, scan.houseSource = house, source
         scan.houseKey = (house and type(realm) == "string" and realm ~= "") and (realm .. "|" .. house) or nil
-    elseif event == "AUCTION_HOUSE_CLOSED" then scan.open = false
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        scan.open = false
+        if strip and not (scan.full and scan.full.saving) then stripHideGen = stripHideGen + 1; strip:Hide() end
     elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
         if scan.waitingFor and a == scan.waitingFor then scan.waitingFor = nil; pcall(ReadCommodity, a) end
     elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
