@@ -444,6 +444,7 @@ if (downText.includes(TOKEN)) fail("the token was printed on a network error");
     if (!r.ok) fail("the compact saved shapes do not convert to the same documents:\n  " + r.lines.join("\n  "));
     const before = shapes(r.before), after = shapes(r.after);
     if (before.packedAH !== 0 || after.packedAH < 400 || after.tableAH !== 2) fail("AH entries were not packed at rest: " + JSON.stringify(after));
+    if (before.whoPool !== 0 || after.whoPool < 20) fail("drop-tracking events were not pooled at rest: " + JSON.stringify(after));
 }
 
 // A real upload to a local server: gzip header and bytes, the exact JSON, the bearer token.

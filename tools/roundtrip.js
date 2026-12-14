@@ -36,6 +36,13 @@ function fixture() {
   p.ah[other] = { 2002: { p: [40, 41, 42], q: [1, 1, 5], n: 9, t: NOW - 600, c: 7, s: 1 }, 2004: { p: [8], q: [1], n: 1, t: NOW - 999999 } };
   p.scans[other] = { startedAt: NOW - 700, finishedAt: NOW - 500, method: "search", complete: false, queued: 3, answered: 2,
                      houseSource: "player", addonVersion: "1.24.0", region: 1, scope: "crafting" };
+  // drop tracking: odd who and where tables beside the usual ones
+  const base = obs.events.find((e) => e.type === "loot");
+  [{ who: { ...base.who, guild: "Not Kept" } },                                  // an unknown who key: stays a table
+   { who: {} }, { who: { level: 60, class: 8, faction: "Alliance", name: "Benchalta" } },
+   { where: { map: 0, uiMap: 1430, x: 0.1234567891234, y: 1e-5 } }, { where: { map: -1, uiMap: 3e14, x: 1 / 3 } },
+   { where: { map: 1, zone: "Elwynn" } }, { where: {} }, { where: { itype: "party", difficulty: 1 } }]
+    .forEach((o, i) => obs.events.push({ ...base, id: "bench1-9" + String(i).padStart(5, "0"), t: base.t + 1 + i, ...o }));
   return { KutzInventoryDB: db, KutzInventoryObsDB: obs };
 }
 

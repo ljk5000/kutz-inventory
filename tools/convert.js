@@ -1216,6 +1216,23 @@ function exportKills(obsDbs) {
   return kills.length ? { install: [...byPrefix.keys()].sort().join("+"), kills } : null;
 }
 
+// Events at rest since KutzInventory 1.25.0 (Observations.lua pack): who is an index into the file's whoPool, where is
+// "map|uiMap|itype|difficulty|x|y" ("" = none). Back to the tables they stand for, so both shapes export the same.
+const OBS_WHERE_FIELDS = ["map", "uiMap", "itype", "difficulty", "x", "y"];
+function unpackObsEvent(e, pool) {
+  if (!e || typeof e !== "object") return e;
+  const packedWho = typeof e.who === "number", packedWhere = typeof e.where === "string";
+  if (!packedWho && !packedWhere) return e;
+  const out = { ...e };
+  if (packedWho) out.who = pool && typeof pool === "object" ? pool[String(e.who)] : undefined;
+  if (packedWhere) {
+    const f = e.where.split("|"), w = {};
+    OBS_WHERE_FIELDS.forEach((k, i) => { if (f[i] !== undefined && f[i] !== "") w[k] = k === "itype" ? f[i] : Number(f[i]); });
+    out.where = w;
+  }
+  return out;
+}
+
 const versionKey = (v) => String(v).split(".").map((x) => String(Number(x) || 0).padStart(6, "0")).join(".");
 // obsDbs: each saved file's KutzInventoryObsDB (plain objects). -> the observations section, or null when there is nothing
 function exportObservations(obsDbs) {
@@ -1223,7 +1240,7 @@ function exportObservations(obsDbs) {
   let addon = null;
   for (const db of obsDbs || []) {
     if (!db || typeof db !== "object") continue;
-    const events = asList(db.events).map(observationEvent).filter(Boolean);
+    const events = asList(db.events).map((e) => observationEvent(unpackObsEvent(e, db.whoPool))).filter(Boolean);
     for (const e of events) byId.set(e.id, e);
     const v = obsText(db.addon, /^[0-9]+(\.[0-9]+){0,3}$/);
     const npcs = db.npcs && typeof db.npcs === "object" && Object.entries(db.npcs).some(([id, n]) => obsNpc(id, n));
@@ -1708,7 +1725,7 @@ function convertSavedVariables(texts, options) {
   return buildAll(dbs, health, { ...(options || {}), observations });
 }
 
-return { SCHEMA_VERSION, SCHEMA_VERSION_3, FORMATS, AUCTION_SCHEMA_VERSION, DROPPED_IN_3, MAX_TABLE_DEPTH, unpackAH,
+return { SCHEMA_VERSION, SCHEMA_VERSION_3, FORMATS, AUCTION_SCHEMA_VERSION, DROPPED_IN_3, MAX_TABLE_DEPTH, unpackAH, unpackObsEvent,
   parseSavedVariables, plain, buildAll, build, toFormat3, auctionScans, exportRaids, RAID_STRING,
   exportObservations, exportNpcs, exportItems, exportKills, exportStatDays, cleanTooltip, cleanTooltipText,
   OBSERVATIONS_VERSION, exportCrafted, exportQuestLog, exportLegacyChallenges, exportMail, exportLockouts, exportCooldowns, exportUiHealth, newerUiHealth, convertSavedVariables };
