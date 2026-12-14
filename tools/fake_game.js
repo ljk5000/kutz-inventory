@@ -180,4 +180,10 @@ function namesInCode() {
   return found;
 }
 
-module.exports = { run, script, tocFiles, namesInCode };
+// The fake client and the addon's files as separate chunks, for tools that time each step (bench_memory.js,
+// bench_events.js). addonChunk(transform) may rewrite a file's source first (transform(file, src) -> src).
+const prelude = () => PRELUDE;
+const addonChunk = (transform) => addonSources().map(([f, src]) =>
+  `assert(load(${luaLong(transform ? transform(f, src) : src)}, "@${f}", "t", G))("KutzInventory", NS)`).join("\n");
+
+module.exports = { run, script, tocFiles, namesInCode, prelude, addonChunk, luaLong };
