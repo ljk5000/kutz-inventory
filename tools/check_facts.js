@@ -39,12 +39,13 @@ if (lua.lua_pcall(L, 0, 0, 0) !== 0) fail("check_facts.lua");
 function prove(text) {
   lua.lua_getglobal(L, to_luastring("PROVE"));
   lua.lua_pushstring(L, to_luastring(text));
-  if (lua.lua_pcall(L, 1, 6, 0) !== 0) throw new Error(to_jsstring(lua.lua_tostring(L, -1)));
+  if (lua.lua_pcall(L, 1, 9, 0) !== 0) throw new Error(to_jsstring(lua.lua_tostring(L, -1)));
   const out = {
-    before: to_jsstring(lua.lua_tostring(L, -6)), after: to_jsstring(lua.lua_tostring(L, -5)),
-    lists: lua.lua_tointeger(L, -4), moved: lua.lua_tointeger(L, -3), records: lua.lua_tointeger(L, -2), shared: lua.lua_tointeger(L, -1),
+    before: to_jsstring(lua.lua_tostring(L, -9)), after: to_jsstring(lua.lua_tostring(L, -8)),
+    lists: lua.lua_tointeger(L, -7), moved: lua.lua_tointeger(L, -6), records: lua.lua_tointeger(L, -5), shared: lua.lua_tointeger(L, -4),
+    learned: lua.lua_tointeger(L, -3), packed: lua.lua_tointeger(L, -2), schematics: lua.lua_tointeger(L, -1),
   };
-  lua.lua_pop(L, 6);
+  lua.lua_pop(L, 9);
   return out;
 }
 // Everything the exporter makes of a saved file, without the time it was made. Object keys are written in name order
@@ -114,9 +115,12 @@ try {
   if (made.lists !== 4 || made.moved !== 3 || made.records !== 14 || made.shared !== 6) {
     throw new Error("the made-up file: " + JSON.stringify({ lists: made.lists, moved: made.moved, records: made.records, shared: made.shared }));
   }
+  if (made.learned !== 4 || made.packed !== 3 || made.schematics !== 3) {
+    throw new Error("the made-up file's learned recipes: " + JSON.stringify({ learned: made.learned, packed: made.packed, schematics: made.schematics }));
+  }
   if (!(made.after < made.before)) throw new Error("the made-up file did not get smaller");
   console.log(`OK   recipe migration on a made-up 1.20 saved file: ${made.moved} of ${made.lists} lists moved (one is not the addon's own and is left), ${made.records} records ` +
-              `saved as ${made.shared} shared; undone it is the original; exports 2.x and 3.x identical before and after; ${made.before} -> ${made.after} bytes`);
+              `saved as ${made.shared} shared; ${made.learned} learned records in ${made.packed} books share ${made.schematics} schematics; undone it is the original; exports 2.x and 3.x identical before and after; ${made.before} -> ${made.after} bytes`);
 } catch (e) {
   console.error("FAIL recipe migration: " + e.message);
   process.exit(1);
@@ -129,7 +133,7 @@ if (real) {
   files.forEach((f, n) => {
     try {
       const r = proveFile(fs.readFileSync(path.join(real, f), "utf8"));
-      console.log(`OK   recipe migration on your saved file ${n + 1} of ${files.length}: ${r.moved} of ${r.lists} lists moved, ${r.records} records saved as ${r.shared} shared; ` +
+      console.log(`OK   recipe migration on your saved file ${n + 1} of ${files.length}: ${r.moved} of ${r.lists} lists moved, ${r.records} records saved as ${r.shared} shared, ${r.learned} learned records share ${r.schematics} schematics; ` +
                   `undone it is the original; exports 2.x and 3.x identical before and after. File ${r.file} bytes; written back by this check ${r.before}; ` +
                   `after the migration ${r.after} (${r.after - r.before}); 3.x export ${r.export} bytes, ${r.gzip} gzip`);
     } catch (e) {

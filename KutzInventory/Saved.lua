@@ -6,8 +6,7 @@
 --      KutzInventoryDB.recipeBook[recipeID] = the record, once
 --      chars[key].recipes[profession].unlearnedIds = { 461653, 461654, { recipeID = ..., ... }, ... }
 --    A number means "the shared record of that recipe id"; a table is a record that differs from the shared one (kept
---    whole, so nothing is ever merged away). The list keeps the window's order. Learned recipes stay per character:
---    their link, difficulty and skill-up colour are the character's own.
+--    whole, so nothing is ever merged away). The list keeps the window's order. Learned recipes: see 3.
 --    Readers call ns.Saved.Unlearned(db, book); tools/convert.js writes the same export from either shape.
 --
 -- 2. Statistics per day (1.21.0): chars[key].statistics stays the newest full list; chars[key].statDays[day][id] is the
@@ -132,6 +131,145 @@ function Saved.MigrateRecipes(db)
         end
     end
     return moved
+end
+
+-- 3. Learned recipes at rest (1.25.0). A learned recipe's schematic (name, icon, category, product, reagents) is the
+--    same for every character that knows it; only its link, difficulty colour and skill-ups are the character's own.
+--    While the game is running the logged-in character's books stay whole; everyone else's, and the saved file, hold
+--      KutzInventoryDB.learnedBook[recipeID] = the record without recipeID / link / difficulty / skillUps / canSkillUp
+--      chars[key].recipes[profession].learned = { "recipeID\31difficulty\31skillUps\31canSkillUp\31link", ..., { whole record }, ... }
+--    in place of the book's recipes list. A string names the shared schematic; an empty field is a value that was not
+--    there; canSkillUp "1" is true. A record that differs from the shared schematic, or does not fit that line, stays
+--    whole in the list, so nothing is merged away. tools/convert.js writes the same export from either shape.
+local SEP = string.char(31)
+local ROW = "^(%d+)" .. SEP .. "([^" .. SEP .. "]*)" .. SEP .. "([^" .. SEP .. "]*)" .. SEP .. "([^" .. SEP .. "]*)" .. SEP .. "(.*)$"
+local OWN = { recipeID = true, link = true, difficulty = true, skillUps = true, canSkillUp = true }
+
+local function Small(x) return x == nil or (type(x) == "number" and x >= 0 and x < 2147483648 and x == math.floor(x)) end
+local function Field(x) if x == nil then return "" end return string.format("%d", x) end
+
+-- r -> its row, or nil when the row could not say exactly what r says
+local function Row(r)
+    local id = RecipeId(r)
+    if not id or id >= 2147483648 or not Small(r.difficulty) or not Small(r.skillUps) then return nil end
+    if not (r.canSkillUp == nil or r.canSkillUp == true) then return nil end
+    local link = r.link
+    if link ~= nil and (type(link) ~= "string" or link == "" or link:find(SEP, 1, true)) then return nil end
+    return string.format("%d", id) .. SEP .. Field(r.difficulty) .. SEP .. Field(r.skillUps) .. SEP
+           .. (r.canSkillUp and "1" or "") .. SEP .. (link or ""), id
+end
+
+-- the shared schematic says the same as r without its own fields
+local function SameStatic(shared, r)
+    for k, v in pairs(r) do if not OWN[k] and not Same(v, shared[k]) then return false end end
+    for k in pairs(shared) do if r[k] == nil then return false end end
+    return true
+end
+
+-- every book, characters and professions in name order (so the same file always packs the same way)
+local function SortedBooks(db, fn)
+    for _, chars in ipairs({ db.chars, db.forgotten }) do
+        if type(chars) == "table" then
+            local keys = {}
+            for key, c in pairs(chars) do if type(c) == "table" and type(c.recipes) == "table" then keys[#keys + 1] = key end end
+            table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+            for _, key in ipairs(keys) do
+                local names = {}
+                for name, book in pairs(chars[key].recipes) do if type(book) == "table" then names[#names + 1] = name end end
+                table.sort(names, function(a, b) return tostring(a) < tostring(b) end)
+                for _, name in ipairs(names) do fn(chars[key].recipes[name], key) end
+            end
+        end
+    end
+end
+
+-- a list the addon wrote: 1..n all records, nothing else
+local function Dense(list)
+    local n = 0
+    for k in pairs(list) do n = n + 1 end
+    for i = 1, n do if type(list[i]) ~= "table" then return false end end
+    return true
+end
+
+-- Every book's whole recipes list -> its learned rows (skip: a character key whose books stay whole, the logged-in one).
+-- learnedBook is rebuilt: schematics the saved rows still name, then the first record seen for each new id.
+function Saved.ShareLearned(db, skip)
+    if type(db) ~= "table" then return 0 end
+    local old, new, moved = type(db.learnedBook) == "table" and db.learnedBook or {}, {}, 0
+    SortedBooks(db, function(book)
+        if type(book.learned) ~= "table" then return end
+        for _, r in ipairs(book.learned) do
+            local id = type(r) == "string" and tonumber(r:match("^(%d+)" .. SEP))
+            if id and old[id] then new[id] = old[id] end
+        end
+    end)
+    SortedBooks(db, function(book, key)
+        if key == skip or book.learned ~= nil or type(book.recipes) ~= "table" or not Dense(book.recipes) then return end
+        local rows = {}
+        for i, r in ipairs(book.recipes) do
+            local row, id = Row(r)
+            local shared = id and new[id]
+            if row and shared == nil then
+                for k in pairs(OWN) do r[k] = nil end     -- the record itself becomes the shared schematic
+                new[id], rows[i] = r, row
+            elseif row and SameStatic(shared, r) then rows[i] = row
+            else rows[i] = r end
+        end
+        book.learned, book.recipes = rows, nil
+        moved = moved + 1
+    end)
+    db.learnedBook = next(new) ~= nil and new or nil
+    return moved
+end
+
+-- one learned row -> the whole record (nil: a row naming a schematic the file no longer has)
+local function Whole(shared, r)
+    if type(r) == "table" then return r end
+    if type(r) ~= "string" then return nil end
+    local id, difficulty, skillUps, can, link = r:match(ROW)
+    local s = id and shared[tonumber(id)]
+    if type(s) ~= "table" then return nil end
+    local out = {}
+    for k, v in pairs(s) do out[k] = v end
+    out.recipeID, out.difficulty, out.skillUps = tonumber(id), tonumber(difficulty), tonumber(skillUps)
+    out.canSkillUp = can == "1" or nil
+    out.link = link ~= "" and link or nil
+    return out
+end
+
+-- c's books back to whole recipes lists (the logged-in character's, at login)
+function Saved.UnshareLearned(db, c)
+    if type(db) ~= "table" or type(c) ~= "table" or type(c.recipes) ~= "table" then return end
+    local shared = type(db.learnedBook) == "table" and db.learnedBook or {}
+    for _, book in pairs(c.recipes) do
+        if type(book) == "table" and type(book.learned) == "table" and book.recipes == nil then
+            local list = {}
+            for _, r in ipairs(book.learned) do list[#list + 1] = Whole(shared, r) end
+            book.recipes, book.learned = list, nil
+        end
+    end
+end
+
+-- A book's learned recipes for readers that need only the schematic (product, reagents): whole records, or for a row
+-- the shared schematic itself (no link, difficulty or skill-ups). No copies.
+function Saved.Schematics(db, book)
+    if type(book) ~= "table" then return {} end
+    if type(book.learned) ~= "table" then return type(book.recipes) == "table" and book.recipes or {} end
+    local shared, out = type(db) == "table" and type(db.learnedBook) == "table" and db.learnedBook or {}, {}
+    for _, r in ipairs(book.learned) do
+        if type(r) == "table" then out[#out + 1] = r
+        elseif type(r) == "string" then
+            local s = shared[tonumber(r:match("^(%d+)") or "")]
+            if type(s) == "table" then out[#out + 1] = s end
+        end
+    end
+    return out
+end
+
+-- how many learned recipes a book holds, in either shape
+function Saved.LearnedCount(book)
+    if type(book) ~= "table" then return 0 end
+    return #(type(book.learned) == "table" and book.learned or type(book.recipes) == "table" and book.recipes or {})
 end
 
 -- c: a character's saved table; list: the statistics just read ({ id, value, ... }); today: days since 1970.

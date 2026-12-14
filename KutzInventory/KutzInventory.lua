@@ -1562,6 +1562,7 @@ function handlers.ADDON_LOADED(name)
     if ns.Saved then                            -- Saved.lua: unlearned recipes once per account file, 30 statistics days
         local ok, err = pcall(function()
             if ns.Saved.MigrateRecipes(db) > 0 then ns.Saved.Sweep(db) end
+            ns.Saved.ShareLearned(db)            -- learned recipes at rest; the logged-in character's are made whole at login
             for _, c in pairs(db.chars) do ns.Saved.PruneStatDays(c, math.floor(time() / 86400)) end
         end)
         if not ok then db.lastError = "saved shapes: " .. tostring(err) end
@@ -1576,6 +1577,7 @@ function handlers.PLAYER_LOGIN()
     -- never on a record that was moved, claimed or brought back.
     if db.chars[meKey] == nil then db.chars[meKey] = { firstSeen = time() } end
     me = db.chars[meKey]
+    if ns.Saved then pcall(ns.Saved.UnshareLearned, db, me) end
     if restored then
         print("|cffd8b84aKutzInventory|r: " .. restored .. " was set aside with /kinv forget; logging in on it brought it back. "
             .. "It goes up with your next upload again.")
@@ -1740,6 +1742,7 @@ function handlers.PLAYER_LOGOUT()                        -- last chance before t
     -- this file and keeps whichever snapshot is newer (logout order between the two addons varies).
     local mon = _G.KutzUIDB and KutzUIDB.monitor and KutzUIDB.monitor.findings
     if type(mon) == "table" then db.uiHealth = mon end
+    if ns.Saved then pcall(ns.Saved.ShareLearned, db) end   -- this character's learned recipes at rest too (Saved.lua)
 end
 
 ev:RegisterEvent("ADDON_LOADED")
@@ -1806,7 +1809,7 @@ SlashCmdList.KUTZINVENTORY = function(msg)
             c.talents and #(c.talents.taken or {}) or 0, c.talents and c.talents.reason and (" (" .. c.talents.reason .. ")") or "",
             #(c.skills or {}), #(c.spells or {})))
         local parts = {}
-        for prof, p in pairs(c.recipes or {}) do parts[#parts + 1] = string.format("%s %d (%s)", prof, #(p.recipes or {}), Ago(p.updated)) end
+        for prof, p in pairs(c.recipes or {}) do parts[#parts + 1] = string.format("%s %d (%s)", prof, ns.Saved and ns.Saved.LearnedCount(p) or #(p.recipes or {}), Ago(p.updated)) end
         print("      recipes: " .. (#parts > 0 and table.concat(parts, ", ") or "none yet - open each profession window once"))
         print(string.format("      reputations %d, currencies %d, statistics %d, honorable kills %s",
             #(c.reputation or {}), #(c.currencies or {}), #(c.statistics or {}), tostring(c.pvp and c.pvp.honorableKills or "?")))
