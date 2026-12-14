@@ -13,16 +13,42 @@ local function fresh(env)
   local frames, clock, now = {}, 0, 1700000000
   local G = {}
   setmetatable(G, { __index = _G })
+  G.AuctionHouseFrame = env.ah
   G.CreateFrame = function()
-    local f = { scripts = {} }
+    local f = { scripts = {}, shown = false }
     function f:SetScript(n, fn) self.scripts[n] = fn end
     function f:RegisterEvent() return true end
     function f:Show() self.shown = true end
     function f:Hide() self.shown = false end
+    if env.ah then
+      local function noop() end
+      function f:IsShown() return self.shown end
+      function f:SetEnabled(v) self.enabled = v end
+      function f:Enable() self.enabled = true end
+      function f:Disable() self.enabled = false end
+      for _, m in ipairs({ "SetHeight", "SetWidth", "SetPoint", "ClearAllPoints", "SetAllPoints", "SetFrameStrata", "SetAlpha" }) do
+        f[m] = noop
+      end
+      function f:CreateTexture()
+        local t = {}
+        function t:SetColorTexture(r, g, b, a) self._color = { r, g, b, a } end
+        function t:SetWidth(w) self._width = w end
+        for _, m in ipairs({ "SetPoint", "ClearAllPoints", "SetAllPoints", "SetHeight" }) do t[m] = noop end
+        return t
+      end
+      function f:CreateFontString()
+        local fs = { _text = "" }
+        function fs:SetText(s) self._text = tostring(s or "") end
+        function fs:SetFont(p) self._font = p end
+        function fs:GetFont() return self._font end
+        for _, m in ipairs({ "SetPoint", "SetShadowColor", "SetShadowOffset", "SetJustifyH", "SetWordWrap", "SetTextColor" }) do fs[m] = noop end
+        return fs
+      end
+    end
     frames[#frames + 1] = f
     return f
   end
-  G.C_Timer = { After = function() end }
+  G.C_Timer = { After = function(_, fn) if env.timers then env.timers[#env.timers + 1] = fn end end }
   G.GetTime = function() return clock end
   G.time = function() return now end
   G.print = function() end
@@ -367,6 +393,33 @@ do
   local ah = db.prices.ah[key]
   assert(ah[100] and ah[100].n == 20 and ah[100].p[1] == 60 and ah[100].p[2] == 110 and ah[100].p[3] == 160, "the 3 cheapest, cheapest first: " .. tostring(ah[100] and ah[100].p[1]))
   assert(ah[149] and ah[149].n == 20 and db.prices.scans[key].rows == 1000 and db.prices.scans[key].complete == true, "every listing read")
+  assert(#h.frames() == 2, "no progress strip created when AuctionHouseFrame is absent")
+end
+-- 15) AH scan progress strip: created lazily on first scan onto AuctionHouseFrame, updates phases, supports Stop, and auto-hides
+do
+  local ahFrame = { IsShown = function() return true end, GetWidth = function() return 800 end }
+  local timers = {}
+  local db = recipeDB({ a = char(REALM, "Alliance", { 100, 200 }) })
+  local h = fresh({ db = db, realm = REALM, player = "Alliance", npc = "Alliance", ah = ahFrame, timers = timers,
+                    listings = { [100] = { { 10, 1 } }, [200] = { { 20, 1 } } },
+                    replicate = { { 100, 1, 50 }, { 200, 1, 80 } } })
+  assert(#h.frames() == 2, "login / init creates zero progress strip frames")
+  h.event("AUCTION_HOUSE_SHOW"); h.ns.StartAH(false, true)
+  local strip = h.frames()[3]
+  assert(strip and strip.shown and strip.text._text:find("Waiting for AH download"), "strip created and waiting: " .. tostring(strip and strip.text._text))
+  h.event("REPLICATE_ITEM_LIST_UPDATE")
+  for _ = 1, 30 do if h.running() then h.tick(0.2) end end
+  assert(strip.shown and strip.text._text:find("AH scan done"), "completion banner shown: " .. tostring(strip.text._text))
+  assert(not strip.stop.shown and #timers > 0, "stop hidden and auto-hide scheduled")
+  timers[#timers]()
+  assert(not strip.shown, "auto-hide timer hides finished strip")
+  -- Slow scan + Stop button click
+  h.ns.StartAH(true)
+  assert(strip.shown and strip.text._text:find("Scanning crafting: 0 / 3"), "slow scan phase shown: " .. tostring(strip.text._text))
+  h.tick(0.2)
+  assert(strip.text._text:find("Scanning crafting: 1 / 3"), "slow scan progresses: " .. tostring(strip.text._text))
+  strip.stop.scripts.OnClick()
+  assert(not h.running() and strip.shown and strip.text._text:find("AH scan stopped"), "stop button cancels scan: " .. tostring(strip.text._text))
 end
 print("OK prices per auction house, scan records, legacy migration, no-answer items left out, whole-AH scans, item names, exact supply, vendor prices read again each session, packed at rest, old houses dropped, finished scans pruned, read and saved in slices")
 `;

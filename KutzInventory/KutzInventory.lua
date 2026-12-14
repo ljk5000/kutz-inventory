@@ -1791,31 +1791,185 @@ local function Count(boxes)
     return n
 end
 
+local function TableCount(t)
+    local n = 0
+    for _ in pairs(type(t) == "table" and t or {}) do n = n + 1 end
+    return n
+end
+
+local function Say(msg) print("|cffd8b84aKutzInventory|r: " .. msg) end
+ns.Say = Say
+
+local function ColorMoney(copper)
+    if type(copper) ~= "number" then return "?" end
+    copper = math.max(0, math.floor(copper + 0.5))
+    if copper == 0 then return "|cffd4854a0c|r" end
+    local g = math.floor(copper / 10000)
+    local s = math.floor(copper / 100) % 100
+    local c = copper % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = string.format("|cffffd100%dg|r", g) end
+    if s > 0 then parts[#parts + 1] = string.format("|cffc8ced8%ds|r", s) end
+    if c > 0 then parts[#parts + 1] = string.format("|cffd4854a%dc|r", c) end
+    return table.concat(parts, " ")
+end
+ns.ColorMoney = ColorMoney
+
 local function Ago(t)
-    if not t then return "never" end
-    local s = time() - t
-    if s < 120 then return s .. "s ago" elseif s < 7200 then return math.floor(s / 60) .. "m ago" end
-    return math.floor(s / 3600) .. "h ago"
+    if type(t) ~= "number" then return "never" end
+    local s = math.max(0, time() - t)
+    if s < 5 then return "just now" end
+    if s < 60 then return s .. "s ago" end
+    if s < 3600 then return math.floor(s / 60) .. "m ago" end
+    if s < 86400 then return math.floor(s / 3600) .. "h ago" end
+    return math.floor(s / 86400) .. "d ago"
+end
+ns.Ago = Ago
+
+local function ClassColor(classToken)
+    local rc = RAID_CLASS_COLORS
+    local c = type(rc) == "table" and classToken and rc[classToken]
+    if type(c) == "table" then
+        if type(c.colorStr) == "string" and #c.colorStr == 8 then return "|c" .. c.colorStr end
+        if type(c.r) == "number" and type(c.g) == "number" and type(c.b) == "number" then
+            return string.format("|cff%02x%02x%02x", math.floor(c.r * 255 + 0.5), math.floor(c.g * 255 + 0.5), math.floor(c.b * 255 + 0.5))
+        end
+    end
+    return "|cfff0f2f6"
+end
+ns.ClassColor = ClassColor
+
+local function PrintHelp()
+    print("|cffd8b84aKutzInventory Commands|r  |cff8d95a6(saved to disk on /reload or logout)|r")
+    print("  |cff60a5fa/kinv|r  summary of recorded characters, banks, AH scans, and errors")
+    print("  |cff60a5fa/kinv scan|r  rescan bags, gear, professions, quests, reputation, and stats")
+    print("  |cff60a5fa/kinv ah|r  scan the whole auction house (at an open AH; |cff60a5faah slow|r checks crafting items one by one)")
+    print("  |cff60a5fa/kinv clearerror|r  clear any stored last error")
+    if ns.RaidCommand then print("  |cff60a5fa/kinv raid|r  list cr0m raids (|cff60a5fa<string>|r tracks, |cff60a5faclear <CODE>|r removes)") end
+    if ns.ForgetCommand then print("  |cff60a5fa/kinv forget|r  set a deleted character's record aside (|cff60a5faundo <key>|r restores)") end
+    if ns.ObsCommand then print("  |cff60a5fa/kinv track|r says whether drop tracking is on (on|off)") end
+    if ns.Facts then print("  |cff60a5fa/kinv perf|r  memory usage, store counts, and item-facts frame timing") end
+end
+
+local function FormatPerfSummary()
+    Try(UpdateAddOnMemoryUsage)
+    local kb = Plain(Try(GetAddOnMemoryUsage, ADDON))
+    local mem = type(kb) == "number"
+        and (kb >= 1024 and string.format("%.2f MB", kb / 1024) or string.format("%d KB", math.floor(kb + 0.5)))
+        or "n/a"
+    local ahItems = 0
+    for _, house in pairs(db.prices and db.prices.ah or {}) do
+        if type(house) == "table" then ahItems = ahItems + TableCount(house) end
+    end
+    local chars = TableCount(db.chars)
+    local vendors = TableCount(db.prices and db.prices.vendor)
+    local recipes = TableCount(db.recipeBook)
+    local obs = type(KutzInventoryObsDB) == "table" and KutzInventoryObsDB or nil
+    if obs then
+        local events = type(obs.events) == "table" and #obs.events or 0
+        local dumps = type(obs.debugItemDumps) == "table" and #obs.debugItemDumps or 0
+        Say(string.format("memory: %s | stores: %d chars, %d AH items, %d vendors, %d shared recipes | obs: %d events, %d npcs, %d items%s",
+            mem, chars, ahItems, vendors, recipes, events, TableCount(obs.npcs), TableCount(obs.items),
+            dumps > 0 and (", " .. dumps .. " item dumps") or ""))
+    else
+        Say(string.format("memory: %s | stores: %d chars, %d AH items, %d vendors, %d shared recipes",
+            mem, chars, ahItems, vendors, recipes))
+    end
+end
+
+local function PrintSummary()
+    local obsHint = ns.ObsCommand and ", |cff60a5fa/kinv track|r says whether drop tracking is on" or ""
+    print("|cffd8b84aKutzInventory|r — |cff60a5fa/kinv help|r for commands" .. obsHint .. ".")
+    local keys = {}
+    for key, c in pairs(db.chars or {}) do
+        if type(key) == "string" and type(c) == "table" then keys[#keys + 1] = key end
+    end
+    table.sort(keys, function(a, b)
+        if a == meKey then return true end
+        if b == meKey then return false end
+        local ta, tb = db.chars[a].lastSeen or 0, db.chars[b].lastSeen or 0
+        if ta ~= tb then return ta > tb end
+        return a < b
+    end)
+    for _, key in ipairs(keys) do
+        local c = db.chars[key]
+        local u = c.updated or {}
+        local gear = TableCount(c.equipped)
+        local rec = 0
+        for _, p in pairs(c.recipes or {}) do
+            rec = rec + (ns.Saved and ns.Saved.LearnedCount(p) or #(p.recipes or {}))
+        end
+        local mailAt = u.mail or (type(c.mail) == "table" and c.mail.at)
+        local mailN = type(c.mail) == "table" and (c.mail.total or #(c.mail.list or {})) or 0
+        local mailStr = mailAt and string.format("%d (%s)", mailN, Ago(mailAt)) or "-"
+        local bankStr = u.bank and string.format("%d (%s)", Count(c.bank), Ago(u.bank)) or "|cff8d95a6open bank|r"
+        local recStr = rec > 0 and tostring(rec) or "|cff8d95a6open prof|r"
+        print(string.format("  %s%s%s|r  Lv%s  %s  |cff8d95a6bags:|r%d  |cff8d95a6bank:|r%s  |cff8d95a6mail:|r%s  |cff8d95a6recipes:|r%s  |cff8d95a6gear:|r%d",
+            ClassColor(c.class), key, key == meKey and " |cff8d95a6(you)|r" or "",
+            tostring(c.level or "?"), ColorMoney(c.money), Count(c.bags), bankStr, mailStr, recStr, gear))
+        if ns.CraftedLine and (key == meKey or (c.crafted and (c.crafted.total or 0) > 0)) then
+            print(ns.CraftedLine(c))                 -- items created, counted as they are made (Crafts.lua)
+        end
+    end
+    print(string.format("  |cff8d95a6Warband bank:|r %d items (%s)", Count(db.warband and db.warband.bank), Ago(db.warband and db.warband.updated)))
+    local gKeys = {}
+    for key, g in pairs(db.guilds or {}) do
+        if type(key) == "string" and type(g) == "table" then gKeys[#gKeys + 1] = key end
+    end
+    table.sort(gKeys)
+    for _, key in ipairs(gKeys) do
+        local g = db.guilds[key]
+        print(string.format("  |cff8d95a6Guild bank %s:|r %d items (%s)", key, Count(g.tabs), Ago(g.updated)))
+    end
+    local sKeys = {}
+    for key, s in pairs(db.prices and db.prices.scans or {}) do
+        if type(key) == "string" and type(s) == "table" then sKeys[#sKeys + 1] = key end
+    end
+    if #sKeys > 0 then
+        table.sort(sKeys)
+        local ahParts = {}
+        for _, key in ipairs(sKeys) do
+            local s = db.prices.scans[key]
+            ahParts[#ahParts + 1] = string.format("%s %s%s", key, Ago(s.finishedAt), s.complete == false and " |cffffad2e(partial)|r" or "")
+        end
+        print("  |cff8d95a6AH scans:|r " .. table.concat(ahParts, ", "))
+    end
+    if db.lastError then print("  |cfff87171Last error:|r " .. tostring(db.lastError) .. " |cff8d95a6(/kinv clearerror)|r") end
 end
 
 SLASH_KUTZINVENTORY1 = "/kinv"
 SlashCmdList.KUTZINVENTORY = function(msg)
     if not me then return end
     if ns.ObsNote then ns.ObsNote() end      -- once, after updating: what /kinv track does (Observations.lua)
+    local raw = type(msg) == "string" and msg:gsub("^%s+", ""):gsub("%s+$", "") or ""
+    local low = raw:lower():gsub("%s+", " ")
+    if low == "help" or low == "?" then PrintHelp(); return end
+    if low == "clearerror" then
+        db.lastError = nil
+        if type(KutzInventoryObsDB) == "table" then KutzInventoryObsDB.lastError = nil end
+        Say("cleared last error.")
+        return
+    end
     -- /kinv ah (or ah all): the whole auction house, every item. /kinv ah slow: crafting items, one search each.
-    if msg == "ah" or msg == "ah slow" or msg == "ah all" then
-        if ns.StartAH then ns.StartAH(msg == "ah slow", msg ~= "ah slow") end
+    if low == "ah" or low == "ah slow" or low == "ah all" then
+        if ns.StartAH then ns.StartAH(low == "ah slow", low ~= "ah slow") end
+        return
+    end
+    -- /kinv perf: item facts timing + addon memory and store sizes
+    if low == "perf" then
+        if ns.Facts and ns.Facts.Command then ns.Facts.Command("perf") end
+        FormatPerfSummary()
         return
     end
     -- /kinv raid <string> tracks a cr0m raid, /kinv raid lists them, /kinv raid clear <CODE> (Raids.lua)
-    if ns.RaidCommand and ns.RaidCommand(msg) then return end
+    if ns.RaidCommand and ns.RaidCommand(raw) then return end
     -- /kinv forget: set a character's record aside (and undo it) (Forget.lua)
-    if ns.ForgetCommand and ns.ForgetCommand(msg) then return end
+    if ns.ForgetCommand and ns.ForgetCommand(raw) then return end
     -- /kinv track drops on|off, /kinv track (status): default-on drop / quest / vendor / trainer recording (Observations.lua)
-    if ns.ObsCommand and ns.ObsCommand(msg) then return end
-    -- /kinv perf: item facts held and waiting, and the time Facts.lua used per frame
-    if ns.Facts and ns.Facts.Command and ns.Facts.Command(msg) then return end
-    if msg == "scan" then
+    if ns.ObsCommand and ns.ObsCommand(raw) then return end
+    -- /kinv dumpitem ... (Facts.lua)
+    if ns.Facts and ns.Facts.Command and ns.Facts.Command(raw) then return end
+    if low == "scan" then
         local failed, combat = {}, Plain(Try(InCombatLockdown)) == true
         for _, part in ipairs({ { "identity", ScanIdentity }, { "wallet", ScanWallet }, { "bags", ScanBags, true }, { "gear", ScanGear },
                                 { "professions", ScanProfessions }, { "currencies", ScanCurrencies }, { "talents", ScanTalents },
@@ -1825,31 +1979,15 @@ SlashCmdList.KUTZINVENTORY = function(msg)
             local ok, err = pcall(part[2], part[3])
             if not ok then failed[#failed + 1] = part[1]; db.lastError = part[1] .. ": " .. tostring(err) end
         end
-        print("|cffd8b84aKutzInventory|r: " .. (#failed == 0 and "everything rescanned" or ("rescanned, except " .. table.concat(failed, ", ")
-              .. " (an error: /kinv shows the last one)")) .. (combat and "; in combat the stats, statistics, reputation and a quest log with "
-              .. "closed headers wait for its end" or "") .. ". It reaches the file on /reload or logout.")
+        if #failed == 0 then db.lastError = nil end
+        Say((#failed == 0 and "everything rescanned" or ("rescanned, except " .. table.concat(failed, ", ")
+            .. " (an error: /kinv shows the last one)")) .. (combat and "; in combat the stats, statistics, reputation and a quest log with "
+            .. "closed headers wait for its end" or "") .. ". It reaches the file on /reload or logout.")
         return
     end
-    print("|cffd8b84aKutzInventory|r — saved to disk on /reload or logout. |cffaaaaaa/kinv scan|r rescans now, |cffaaaaaa/kinv ah|r (at the auction house) records every item's price, |cffaaaaaa/kinv ah slow|r searches your crafting items one by one, |cffaaaaaa/kinv raid|r lists the cr0m raids you track" .. (ns.ForgetCommand and ", |cffaaaaaa/kinv forget|r sets a deleted character's record aside" or "") .. (ns.ObsCommand and ", |cffaaaaaa/kinv track|r says whether drop tracking is on" or "") .. (ns.Facts and ", |cffaaaaaa/kinv perf|r says what reading item facts costs per frame" or "") .. ".")
-    for key, c in pairs(db.chars) do
-        local u = c.updated or {}
-        local gear = 0
-        for _ in pairs(c.equipped or {}) do gear = gear + 1 end
-        local gold = type(c.money) == "number" and string.format("%dg %ds %dc", math.floor(c.money / 10000),
-            math.floor(c.money / 100) % 100, c.money % 100) or "?"
-        local xp = c.xpMax and c.xpMax > 0 and string.format("%d/%d", c.xp or 0, c.xpMax) or "?"
-        print(string.format("  %s (%s %s): %s, XP %s, bags %d items, bank %d (%s), gear %d slots, talents %d%s, skills %d, spells %d",
-            key, tostring(c.level or "?"), tostring(c.class or "?"), gold, xp, Count(c.bags), Count(c.bank), Ago(u.bank), gear,
-            c.talents and #(c.talents.taken or {}) or 0, c.talents and c.talents.reason and (" (" .. c.talents.reason .. ")") or "",
-            #(c.skills or {}), #(c.spells or {})))
-        local parts = {}
-        for prof, p in pairs(c.recipes or {}) do parts[#parts + 1] = string.format("%s %d (%s)", prof, ns.Saved and ns.Saved.LearnedCount(p) or #(p.recipes or {}), Ago(p.updated)) end
-        print("      recipes: " .. (#parts > 0 and table.concat(parts, ", ") or "none yet - open each profession window once"))
-        print(string.format("      reputations %d, currencies %d, statistics %d, honorable kills %s",
-            #(c.reputation or {}), #(c.currencies or {}), #(c.statistics or {}), tostring(c.pvp and c.pvp.honorableKills or "?")))
-        if ns.CraftedLine then print(ns.CraftedLine(c)) end   -- items created, counted as they are made (Crafts.lua)
+    if raw ~= "" then
+        Say("unknown command — type |cff60a5fa/kinv help|r for available commands.")
+        return
     end
-    print(string.format("  warband bank: %d items (%s)", Count(db.warband.bank), Ago(db.warband.updated)))
-    for key, g in pairs(db.guilds) do print(string.format("  guild bank %s: %d items (%s)", key, Count(g.tabs), Ago(g.updated))) end
-    if db.lastError then print("  last error: " .. db.lastError) end
+    PrintSummary()
 end

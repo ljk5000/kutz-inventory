@@ -3738,6 +3738,27 @@ SlashCmdList.KUTZINVENTORY("track")
 assert(printed[#printed]:find("on"), "status")
 assert(not KutzInventoryDB.lastError and not KutzInventoryObsDB.lastError, tostring(KutzInventoryDB.lastError))
 say("OK   /kinv track goes through the addon's slash command with every .toc file loaded")
+
+-- Upgraded /kinv UX: help, clearerror, perf memory/stores, unknown refusal, case-insensitive trimmed scan
+local prev = #printed
+SlashCmdList.KUTZINVENTORY("help")
+local helpOut = table.concat(printed, "\\n", prev + 1)
+assert(helpOut:find("KutzInventory Commands") and helpOut:find("/kinv scan") and helpOut:find("/kinv ah") and helpOut:find("/kinv clearerror"), "help page")
+prev = #printed
+SlashCmdList.KUTZINVENTORY("bogus_cmd_xyz")
+local unkOut = table.concat(printed, "\\n", prev + 1)
+assert(unkOut:find("unknown command") and not unkOut:find("Warband bank"), "unknown command points to help without dumping state")
+prev = #printed
+SlashCmdList.KUTZINVENTORY("perf")
+local perfOut = table.concat(printed, "\\n", prev + 1)
+assert(perfOut:find("memory:") and perfOut:find("stores:") and perfOut:find("obs:"), "perf prints memory and store sizes")
+KutzInventoryDB.lastError = "test err"
+SlashCmdList.KUTZINVENTORY("ClearError")
+assert(KutzInventoryDB.lastError == nil, "clearerror clears lastError")
+prev = #printed
+SlashCmdList.KUTZINVENTORY("  SCAN ")
+local scanOut = table.concat(printed, "\\n", prev + 1)
+assert(scanOut:find("everything rescanned"), "trimmed case-insensitive scan works: " .. scanOut)
 `;
 // Size counts a whole number's digits without tostring: the count must be what WoW's Lua 5.1 tostring ("%.14g") gives.
 const sizeFrom = source.indexOf("local function Digits"), sizeTo = source.indexOf("local function Prune");
