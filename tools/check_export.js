@@ -435,8 +435,8 @@ const downText = (down.stdout || "") + (down.stderr || "");
 if (down.status === 0 || !/Upload was not acknowledged/.test(downText)) fail("a dead endpoint was not reported:\n" + downText);
 if (downText.includes(TOKEN)) fail("the token was printed on a network error");
 
-// The compact shapes at rest (packed AH entries, the Observations who pool and packed places, learned recipes shared
-// in recipeBook): a file in the older shapes, migrated by the addon in the fake game, converts to byte-identical
+// The compact shapes at rest (packed AH entries, the Observations who pool and packed places, learned recipes as rows
+// beside their schematics in learnedBook): a file in the older shapes, migrated by the addon in the fake game, converts to byte-identical
 // Format 2, Format 3 (with Observations) and Auction Scan documents (tools/roundtrip.js).
 {
     const { roundTrip, shapes } = require("./roundtrip");
@@ -445,6 +445,9 @@ if (downText.includes(TOKEN)) fail("the token was printed on a network error");
     const before = shapes(r.before), after = shapes(r.after);
     if (before.packedAH !== 0 || after.packedAH < 400 || after.tableAH !== 2) fail("AH entries were not packed at rest: " + JSON.stringify(after));
     if (before.whoPool !== 0 || after.whoPool < 20) fail("drop-tracking events were not pooled at rest: " + JSON.stringify(after));
+    if (before.wholeLists !== 6 || after.wholeLists !== 0 || after.learnedRows < 700 || after.learnedWhole !== 7 || after.schematics < 500) {
+        fail("learned recipes were not shared at rest (7 odd records stay whole): " + JSON.stringify(after));
+    }
 }
 
 // A real upload to a local server: gzip header and bytes, the exact JSON, the bearer token.

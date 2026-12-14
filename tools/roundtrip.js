@@ -4,6 +4,7 @@
 // Format 2, Format 3 (with Observations) and the Auction Scan documents. Used by tools/check_export.js.
 //
 //   node tools/roundtrip.js        prints what it compared, exits 1 on a difference
+//   KUTZ_REAL_SAVES=<SavedVariables dir> node tools/roundtrip.js   your own KutzInventory.lua (same / DIFFERENT and counts only)
 "use strict";
 const { makeFixture, writeSavedVariables, migrateInGame, NOW } = require("./bench_memory");
 const { convertSavedVariables, parseSavedVariables } = require("./convert");
@@ -43,6 +44,19 @@ function fixture() {
    { where: { map: 0, uiMap: 1430, x: 0.1234567891234, y: 1e-5 } }, { where: { map: -1, uiMap: 3e14, x: 1 / 3 } },
    { where: { map: 1, zone: "Elwynn" } }, { where: {} }, { where: { itype: "party", difficulty: 1 } }]
     .forEach((o, i) => obs.events.push({ ...base, id: "bench1-9" + String(i).padStart(5, "0"), t: base.t + 1 + i, ...o }));
+  // learned recipes: rows that cannot say exactly what the record says stay whole
+  const keys = Object.keys(db.chars).sort(), one = db.chars[keys[0]], two = db.chars[keys[1]];
+  const book = Object.values(one.recipes)[0].recipes, alt = Object.values(two.recipes)[0].recipes;
+  book[0] = { ...book[0], canSkillUp: false };                                  // false is not "nothing"
+  book[1] = { ...book[1], link: "odd\u001flink" };                             // the row's separator inside
+  book[2] = { ...book[2], difficulty: 1.5 };                                    // not a whole number
+  book[3] = { ...book[3], link: "" };                                           // an empty link is not "no link"
+  const { link, difficulty, skillUps, canSkillUp, ...bare } = book[4];          // none of its own fields: a row of empties
+  book[4] = bare;
+  book.push({ name: "No Id", reagents: [] });                                   // no recipe id
+  alt.push({ ...book[5], name: "Renamed Here" });                             // the same id, another schematic: whole
+  alt.push({ ...book[6] });                                                   // the same id twice in one book
+  alt.push({ ...book[6], skillUps: 2 ** 31 });                                // too big for the row
   return { KutzInventoryDB: db, KutzInventoryObsDB: obs };
 }
 
@@ -88,12 +102,36 @@ function shapes(text) {
     if (!(house instanceof Map)) continue;
     for (const v of house.values()) { if (typeof v === "string") packed++; else tables++; }
   }
-  return { packedAH: packed, tableAH: tables, whoPool: obs && obs.get("whoPool") instanceof Map ? obs.get("whoPool").size : 0 };
+  let rows = 0, whole = 0, lists = 0;
+  for (const c of db.get("chars").values()) {
+    if (!(c instanceof Map) || !(c.get("recipes") instanceof Map)) continue;
+    for (const b of c.get("recipes").values()) {
+      if (!(b instanceof Map)) continue;
+      if (b.get("recipes") instanceof Map) lists++;
+      if (b.get("learned") instanceof Map) for (const r of b.get("learned").values()) { if (typeof r === "string") rows++; else whole++; }
+    }
+  }
+  return { packedAH: packed, tableAH: tables, whoPool: obs && obs.get("whoPool") instanceof Map ? obs.get("whoPool").size : 0,
+           learnedRows: rows, learnedWhole: whole, wholeLists: lists, schematics: db.get("learnedBook") instanceof Map ? db.get("learnedBook").size : 0 };
 }
 
 module.exports = { fixture, roundTrip, shapes, documents, LOGOUT };
 
-if (require.main === module) {
+if (require.main === module && process.env.KUTZ_REAL_SAVES) {
+  // your own saved file: only sizes, counts and same / DIFFERENT are printed, never its contents
+  const fs = require("fs"), path = require("path");
+  const text = fs.readFileSync(path.join(process.env.KUTZ_REAL_SAVES, "KutzInventory.lua"), "utf8");
+  const r = roundTrip(text, Math.floor(Date.now() / 1000));
+  for (const l of r.lines) console.log(l.replace(/ \(first difference[\s\S]*$/, ""));
+  // a file the game wrote has its keys in the game's own order; a rebuilt learned record has the addon's order
+  const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object"
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  const a = documents(r.before), b = documents(r.after);
+  for (const k of Object.keys(a)) {
+    console.log(`${JSON.stringify(sorted(JSON.parse(a[k]))) === JSON.stringify(sorted(JSON.parse(b[k]))) ? "same" : "DIFFERENT"}  ${k} with keys in name order`);
+  }
+  console.log("before", JSON.stringify(shapes(r.before)), "after", JSON.stringify(shapes(r.after)));
+} else if (require.main === module) {
   const r = roundTrip();
   for (const l of r.lines) console.log(l);
   console.log("before", JSON.stringify(shapes(r.before)), "after", JSON.stringify(shapes(r.after)));

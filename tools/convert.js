@@ -390,14 +390,42 @@ function vendorDetails(book, id) {
 // Unlearned recipes saved once per account file (KutzInventory 1.21.0, Saved.lua): a book's unlearnedIds lists recipe ids
 // (the record is db.recipeBook[id]) and, where a record differs from the shared one, the record itself. -> the book with
 // its unlearned list as every earlier version saved it, so the export is the same from either shape.
+// Learned recipes at rest (KutzInventory 1.25.0, Saved.lua): a book's learned list holds rows
+// "recipeID\x1fdifficulty\x1fskillUps\x1fcanSkillUp\x1flink" (the rest of the record is db.learnedBook[recipeID]; an
+// empty field was not there; canSkillUp "1" is true) and whole records. -> the book's recipes list as before. A rebuilt
+// record has its fields in the order the addon writes a record (ScanRecipes), then any other field of the schematic.
+const LEARNED_ROW = /^(\d+)\x1f([^\x1f]*)\x1f([^\x1f]*)\x1f([^\x1f]*)\x1f([\s\S]*)$/;
+const RECIPE_FIELDS = ["recipeID", "name", "icon", "link", "categoryID", "difficulty", "skillUps", "canSkillUp",
+  "outputItemID", "outputName", "makesMin", "makesMax", "reagents", "optional"];
+function learnedRecord(r, shared) {
+  if (r && typeof r === "object") return r;
+  const m = typeof r === "string" ? LEARNED_ROW.exec(r) : null;
+  const s = m ? shared[m[1]] : null;
+  if (!s || typeof s !== "object") return null;
+  const all = { ...s, recipeID: Number(m[1]) };
+  if (m[2] !== "") all.difficulty = Number(m[2]);
+  if (m[3] !== "") all.skillUps = Number(m[3]);
+  if (m[4] === "1") all.canSkillUp = true;
+  if (m[5] !== "") all.link = m[5];
+  const out = {};
+  for (const k of RECIPE_FIELDS) if (all[k] !== undefined) out[k] = all[k];
+  for (const k of Object.keys(s)) if (out[k] === undefined) out[k] = s[k];
+  return out;
+}
 function ownRecipes(db, c) {
   if (!c || typeof c !== "object" || !c.recipes || typeof c.recipes !== "object") return c;
-  if (!Object.values(c.recipes).some((p) => p && typeof p === "object" && p.unlearnedIds !== undefined)) return c;
+  if (!Object.values(c.recipes).some((p) => p && typeof p === "object" && (p.unlearnedIds !== undefined || p.learned !== undefined))) return c;
   const shared = (db && typeof db.recipeBook === "object" && db.recipeBook) || {};
+  const schematics = (db && typeof db.learnedBook === "object" && db.learnedBook) || {};
   const recipes = Object.fromEntries(Object.entries(c.recipes).map(([profession, p]) => {
-    if (!p || typeof p !== "object" || p.unlearnedIds === undefined) return [profession, p];
-    const { unlearnedIds, ...book } = p;
-    book.unlearned = asList(unlearnedIds).map((u) => (typeof u === "number" ? shared[u] : u)).filter((u) => u && typeof u === "object");
+    if (!p || typeof p !== "object" || (p.unlearnedIds === undefined && p.learned === undefined)) return [profession, p];
+    const { unlearnedIds, learned, ...book } = p;
+    if (unlearnedIds !== undefined) {
+      book.unlearned = asList(unlearnedIds).map((u) => (typeof u === "number" ? shared[u] : u)).filter((u) => u && typeof u === "object");
+    }
+    if (learned !== undefined && book.recipes === undefined) {
+      book.recipes = asList(learned).map((r) => learnedRecord(r, schematics)).filter((r) => r && typeof r === "object");
+    } else if (learned !== undefined) book.learned = learned;
     return [profession, book];
   }));
   return { ...c, recipes };

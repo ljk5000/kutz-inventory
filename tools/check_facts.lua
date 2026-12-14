@@ -752,6 +752,61 @@ do
   print("OK   recipes not learned yet: saved once per account file, each list still exact (differing records spelled out), undone = the original")
 end
 
+-- 1.25.0: learned recipes at rest. Rows beside one schematic per recipe; whole records where a row cannot say exactly
+-- the same; the logged-in character's books whole again; readers see the schematic.
+do
+  local S = fresh().S
+  local SEP = string.char(31)
+  local function known(id, extra)
+    local r = { recipeID = id, name = "Recipe " .. id, icon = 100 + id, link = "|Henchant:" .. id .. "|h[Recipe " .. id .. "]|h",
+                categoryID = 7, difficulty = 2, skillUps = 1, canSkillUp = true, outputItemID = 9000 + id, makesMin = 1, makesMax = 1,
+                reagents = { { itemID = 2589, quantity = 2, name = "Linen Cloth" } } }
+    for k, v in pairs(extra or {}) do if v == "nil" then r[k] = nil else r[k] = v end end
+    return r
+  end
+  local db = { chars = {
+    ["A-R"] = { recipes = { Tailoring = { skill = 10, recipes = { known(1), known(2, { difficulty = "nil", skillUps = "nil", canSkillUp = "nil", link = "nil" }),
+                                                                   known(3, { canSkillUp = false }), known(4, { link = "a" .. SEP .. "b" }), known(5, { difficulty = 0.5 }),
+                                                                   known(6, { link = "" }), { name = "no id" } } },
+                            Cooking = { recipes = {} }, Odd = { recipes = { known(1), "junk" } } } },
+    ["B-R"] = { recipes = { Tailoring = { recipes = { known(1, { difficulty = 3, link = "mine" }), known(2, { name = "Renamed" }), known(1) } } } } },
+    forgotten = { ["C-R"] = { recipes = { Tailoring = { recipes = { known(1) } } } } } }
+  local before = deep(db)
+  assert(S.ShareLearned(db) == 4, "four books move (the one with junk in it stays as it is)")
+  local a, b = db.chars["A-R"].recipes.Tailoring, db.chars["B-R"].recipes.Tailoring
+  assert(a.recipes == nil and #a.learned == 7 and b.recipes == nil and #b.learned == 3, "rows in place of the lists")
+  assert(a.learned[1] == "1" .. SEP .. "2" .. SEP .. "1" .. SEP .. "1" .. SEP .. "|Henchant:1|h[Recipe 1]|h", "a row: " .. tostring(a.learned[1]))
+  assert(a.learned[2] == "2" .. SEP .. SEP .. SEP .. SEP, "nothing of its own: empty fields")
+  for i = 3, 7 do assert(type(a.learned[i]) == "table", "false, the separator, a fraction, an empty link and no id stay whole: " .. i) end
+  assert(b.learned[1] == "1" .. SEP .. "3" .. SEP .. "1" .. SEP .. "1" .. SEP .. "mine" and type(b.learned[2]) == "table" and type(b.learned[3]) == "string",
+         "another character's own fields in its row; a differing schematic stays whole; the same id twice is two rows")
+  assert(db.chars["A-R"].recipes.Odd.recipes and db.chars["A-R"].recipes.Odd.learned == nil, "a list the addon did not write is left")
+  assert(type(db.forgotten["C-R"].recipes.Tailoring.learned[1]) == "string", "set-aside characters too")
+  assert(count(db.learnedBook) == 2 and db.learnedBook[1].link == nil and db.learnedBook[1].recipeID == nil and db.learnedBook[1].name == "Recipe 1",
+         "one schematic per recipe, without the character's own fields")
+  -- readers
+  local sch = S.Schematics(db, a)
+  assert(#sch == 7 and sch[1] == db.learnedBook[1] and sch[1].outputItemID == 9001 and sch[3].canSkillUp == false, "schematics without copies")
+  assert(S.LearnedCount(a) == 7 and S.LearnedCount(db.chars["A-R"].recipes.Odd) == 2 and S.LearnedCount(nil) == 0)
+  assert(#S.Schematics(db, { recipes = { known(9) } }) == 1 and #S.Schematics({}, { learned = { "8" .. SEP .. SEP .. SEP .. SEP } }) == 0 and #S.Schematics(db, nil) == 0,
+         "the old shape, a row naming a missing schematic, nothing")
+  -- twice changes nothing; undone it is the original
+  local once = deep(db)
+  assert(S.ShareLearned(db) == 0 and equal(db, once), "packing twice changes nothing")
+  local undone = deep(db)
+  for _, chars in pairs({ undone.chars, undone.forgotten }) do for _, c in pairs(chars) do S.UnshareLearned(undone, c) end end
+  undone.learnedBook = nil
+  assert(equal(undone, before), "undone it is the original")
+  -- login: this character whole, while the others keep their rows; a schematic only it named stays until the logout
+  S.UnshareLearned(db, db.chars["A-R"])
+  assert(equal(db.chars["A-R"].recipes, before.chars["A-R"].recipes) and type(b.learned[1]) == "string", "the logged-in character's books whole")
+  db.chars["B-R"], db.forgotten = nil, nil
+  assert(S.ShareLearned(db, "A-R") == 0 and db.learnedBook == nil, "its books skipped; schematics no row names are dropped")
+  assert(S.ShareLearned(db) == 2 and count(db.learnedBook) == 2, "at logout they go to rest again (Tailoring, and the empty Cooking list)")
+  assert(S.ShareLearned(nil) == 0 and S.ShareLearned({}) == 0)
+  print("OK   learned recipes at rest: one schematic per recipe, rows of the character's own fields, odd records whole, undone = the original")
+end
+
 ---------------------------------------------------------------------------
 -- 11) Saved.lua: statistics per day
 ---------------------------------------------------------------------------
@@ -936,5 +991,29 @@ function PROVE(text)
   assert(equal(undone, orig), "undoing the migration does not give back the original")
   local after = file()
   assert(S.MigrateRecipes(db) == 0 and file() == after, "migrating twice changes the file")
-  return before, after, lists, moved, records, count(db.recipeBook or {})
+  -- 1.25.0: learned recipes at rest, their schematics once per file (Saved.ShareLearned). Every list reads back record
+  -- for record, undone it is the file as the unlearned migration left it, and doing it twice changes nothing.
+  local unshared, learned = deep(db), 0
+  books(unshared, function(_, _, book) if type(book.recipes) == "table" then learned = learned + #book.recipes end end)
+  local packed = S.ShareLearned(db)
+  books(unshared, function(key, name, book)
+    local now = db.chars[key].recipes[name]
+    if type(now.learned) == "table" then
+      assert(now.recipes == nil and #now.learned == #book.recipes, "a learned list changed its length")
+      local back = deep(now)
+      S.UnshareLearned(db, { recipes = { x = back } })
+      for i = 1, #book.recipes do assert(equal(back.recipes[i], book.recipes[i]), "a learned record changed") end
+      local rest, was = deep(back), deep(book)
+      assert(equal(rest, was), "something beside the learned list changed in a book")
+    else
+      assert(equal(now, book), "a learned list that was not packed changed")
+    end
+  end)
+  local again = deep(db)
+  for _, c in pairs(again.chars) do S.UnshareLearned(again, c) end
+  again.learnedBook = nil
+  assert(equal(again, unshared), "undoing the learned packing does not give back the file")
+  after = file()
+  assert(S.ShareLearned(db) == 0 and file() == after, "packing learned recipes twice changes the file")
+  return before, after, lists, moved, records, count(db.recipeBook or {}), learned, packed, count(db.learnedBook or {})
 end

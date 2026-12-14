@@ -251,7 +251,9 @@ local function CraftItems()
     local function reagents(list) for _, r in pairs(list or {}) do if type(r) == "table" then add(r.itemID) end end end
     for _, c in pairs((KutzInventoryDB or {}).chars or {}) do
         for _, book in pairs(c.recipes or {}) do
-            for _, r in pairs(book.recipes or {}) do add(r.outputItemID); reagents(r.reagents) end
+            -- learned recipes of characters not logged in are saved as rows since 1.25.0 (Saved.lua): their schematics
+            local learned = ns.Saved and ns.Saved.Schematics(KutzInventoryDB, book) or book.recipes or {}
+            for _, r in pairs(learned) do if type(r) == "table" then add(r.outputItemID); reagents(r.reagents) end end
             -- unlearned recipes are saved once per account file since 1.21.0 (Saved.lua); an old book has its own list
             local unlearned = ns.Saved and ns.Saved.Unlearned(KutzInventoryDB, book) or book.unlearned or {}
             for _, r in pairs(unlearned) do if type(r) == "table" then add(r.outputItemID); reagents(r.reagents) end end

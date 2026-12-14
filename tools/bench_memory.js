@@ -97,7 +97,10 @@ function makeFixture(opts = {}) {
       const learned = [], unlearnedIds = [];
       catalogue[prof].forEach((rec) => {
         if (r() < 0.6) {
-          learned.push({ ...rec, link: `|cffffd000|Henchant:${rec.recipeID}|h[${rec.name}]|h|r`, difficulty: int(0, 3), skillUps: int(0, 2), canSkillUp: r() < 0.5 });
+          // the fields in the order the addon writes them (ScanRecipes); canSkillUp is true or not there
+          const { source, ...known } = rec;
+          learned.push({ recipeID: rec.recipeID, name: rec.name, icon: rec.icon, link: `|cffffd000|Henchant:${rec.recipeID}|h[${rec.name}]|h|r`,
+            categoryID: rec.categoryID, difficulty: int(0, 3), skillUps: int(0, 2), ...(r() < 0.5 ? { canSkillUp: true } : {}), ...known });
         } else {
           db.recipeBook[rec.recipeID] = rec;
           unlearnedIds.push(rec.recipeID);
@@ -240,7 +243,7 @@ function category(top, k1, k2) {
   if (top === "KutzInventoryObsDB") return ["events", "npcs", "items"].includes(k1) ? "obs." + k1 : "obs (other)";
   if (k1 === "prices") return k2 === "ah" ? "prices.ah" : "prices (other)";
   if (k1 === "chars" || k1 === "forgotten") return "chars";
-  if (k1 === "recipeBook") return "recipeBook";
+  if (k1 === "recipeBook" || k1 === "learnedBook") return "recipeBook";
   return "db (other)";
 }
 const CATEGORIES = ["prices.ah", "prices (other)", "chars", "recipeBook", "obs.events", "obs.npcs", "obs.items", "obs (other)", "db (other)"];
@@ -380,9 +383,9 @@ function counts(parsed) {
   let learned = 0, unlearned = 0;
   if (db.get("chars") instanceof Map) for (const c of db.get("chars").values()) {
     if (!(c instanceof Map) || !(c.get("recipes") instanceof Map)) continue;
-    for (const b of c.get("recipes").values()) if (b instanceof Map) { learned += size(b.get("recipes")); unlearned += size(b.get("unlearnedIds")) + size(b.get("unlearned")); }
+    for (const b of c.get("recipes").values()) if (b instanceof Map) { learned += size(b.get("recipes")) + size(b.get("learned")); unlearned += size(b.get("unlearnedIds")) + size(b.get("unlearned")); }
   }
-  return { chars: size(db.get("chars")), ahItems: ah, learnedRows: learned, unlearnedRows: unlearned, recipeBook: size(db.get("recipeBook")),
+  return { chars: size(db.get("chars")), ahItems: ah, learnedRows: learned, unlearnedRows: unlearned, recipeBook: size(db.get("recipeBook")), learnedBook: size(db.get("learnedBook")),
            events: size(obs.get("events")), npcs: size(obs.get("npcs")), itemFacts: size(obs.get("items")), whoPool: size(obs.get("whoPool")) };
 }
 
@@ -419,7 +422,7 @@ function report(r) {
   console.log(`\n== ${r.label}`);
   if (r.error && !r.before) { console.log("   " + r.error); return; }
   const c = r.counts;
-  console.log(`   counts      chars ${c.chars}, AH items ${c.ahItems}, learned recipe rows ${c.learnedRows}, unlearned ${c.unlearnedRows}, recipeBook ${c.recipeBook}, events ${c.events}, NPCs ${c.npcs}, item facts ${c.itemFacts}`);
+  console.log(`   counts      chars ${c.chars}, AH items ${c.ahItems}, learned recipe rows ${c.learnedRows}, unlearned ${c.unlearnedRows}, recipeBook ${c.recipeBook}, learnedBook ${c.learnedBook}, events ${c.events}, NPCs ${c.npcs}, item facts ${c.itemFacts}`);
   console.log(`   disk        ${MB(r.diskBytes)}${r.diskBytesAfter ? `   -> after load and save ${MB(r.diskBytesAfter)}` : ""}`);
   console.log(`   parse       ${r.parseMs.toFixed(0)} ms (tools/convert.js)`);
   const row = (name, e) => `   ${name.padEnd(11)} ${String(e.tables).padStart(7)} tables ${MB(e.tableBytes).padStart(9)}, ${String(e.strings).padStart(6)} strings ${MB(e.stringBytes).padStart(8)}, Lua 5.1 RAM ~ ${MB(e.bytes)}`;
