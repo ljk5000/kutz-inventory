@@ -224,6 +224,27 @@ const iso = (t) => (typeof t === "number" ? new Date(t * 1000).toISOString() : n
 const AH_CUT = 0.05;                                       // the auction house keeps 5% of a sale
 const DIFFICULTY = ["orange", "yellow", "green", "gray"];  // the recipe's colour in the profession window
 
+// An AH entry as KutzInventory keeps it at rest since 1.25.0, one string instead of tables (Prices.lua PackAH):
+//   "t|n|c|s|e|p1,p2,p3|q1,q2,q3|lots[|name]"
+// "" = none; lots "" = no supply, else "=" (complete) or "!" (not complete) and "buyout,count,stacks,variant;...";
+// no name field = the file's prices.names[id], an empty one = no name. Back to the table it stands for, so the
+// documents do not depend on which shape the file holds. Anything else is returned as it is.
+function unpackAH(r, known) {
+  if (typeof r !== "string") return r;
+  const f = r.split("|");
+  if (f.length < 8) return null;
+  const out = {};
+  const num = (k, x) => { if (x !== "") out[k] = Number(x); };
+  num("t", f[0]); num("n", f[1]); num("c", f[2]); num("s", f[3]);
+  if (f[4] !== "") out.e = f[4];
+  out.p = f[5].split(",").filter((x) => x !== "").map(Number);
+  out.q = f[6].split(",").filter((x) => x !== "").map(Number);
+  const name = f.length > 8 ? f.slice(8).join("|") : known;
+  if (typeof name === "string" && name !== "") out.name = name;
+  if (f[7] !== "") out.supply = { complete: f[7][0] === "=", lots: f[7].slice(1) };
+  return out;
+}
+
 // one price book from every saved file.
 //   vendor / sell: what vendors charge and pay (exported).
 //   houses["<realm>|<house>"] = { items: { id: newest reading }, scan: newest scan record } (auction-scan documents).
@@ -253,7 +274,9 @@ function mergePrices(dbs) {
       if (/^\d+$/.test(key)) { if (v && typeof v === "object" && newer(book.ah[key], v)) book.ah[key] = v; continue; }
       if (!key.includes("|") || !v || typeof v !== "object") continue;
       const house = book.houses[key] || (book.houses[key] = { items: {}, scan: null });
-      for (const [id, r] of Object.entries(v)) {
+      const names = (p.names && typeof p.names === "object") ? p.names : {};
+      for (const [id, packed] of Object.entries(v)) {
+        const r = unpackAH(packed, names[id]);
         if (!r || typeof r !== "object") continue;
         if (newer(house.items[id], r)) house.items[id] = r;
         if (newer(book.ah[id], r)) book.ah[id] = r;
@@ -1685,7 +1708,7 @@ function convertSavedVariables(texts, options) {
   return buildAll(dbs, health, { ...(options || {}), observations });
 }
 
-return { SCHEMA_VERSION, SCHEMA_VERSION_3, FORMATS, AUCTION_SCHEMA_VERSION, DROPPED_IN_3, MAX_TABLE_DEPTH,
+return { SCHEMA_VERSION, SCHEMA_VERSION_3, FORMATS, AUCTION_SCHEMA_VERSION, DROPPED_IN_3, MAX_TABLE_DEPTH, unpackAH,
   parseSavedVariables, plain, buildAll, build, toFormat3, auctionScans, exportRaids, RAID_STRING,
   exportObservations, exportNpcs, exportItems, exportKills, exportStatDays, cleanTooltip, cleanTooltipText,
   OBSERVATIONS_VERSION, exportCrafted, exportQuestLog, exportLegacyChallenges, exportMail, exportLockouts, exportCooldowns, exportUiHealth, newerUiHealth, convertSavedVariables };

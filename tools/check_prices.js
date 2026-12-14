@@ -50,6 +50,7 @@ local function fresh(env)
       return (r[1] ~= 4321) and ("Item " .. r[1]) or nil, nil, r[2], nil, nil, nil, nil, nil, nil, r[3], nil, "SomeBidder", nil, "SomeSeller", "SomeSeller-Realm", nil, r[1]
     end or nil,
   }
+  G.debugprofilestop = env.profile
   G.KutzInventoryDB = env.db
   local chunk = assert(load(${JSON.stringify("")} .. [=====[${source}]=====], "@Prices.lua", "t", G))
   local ns = {}
@@ -291,7 +292,83 @@ do
   again.ns.RecordSell(252563)
   assert(db.prices.sell[252563] == 1, "the next session must read the price again")
 end
-print("OK prices per auction house, scan records, legacy migration, no-answer items left out, whole-AH scans, item names, exact supply, vendor prices read again each session")
+-- 12) at rest: each AH entry packed into one string (ADDON_LOADED and logout), read back the same; a house last read
+--     over 30 days ago dropped; a packed entry keeps its name when names[id] changes
+do
+  local key, horde, old = REALM .. "|alliance", REALM .. "|horde", REALM .. "|neutral"
+  local db = recipeDB({ a = char(REALM, "Alliance", { 100 }) }, {
+    [key] = { [100] = { p = { 34, 50 }, q = { 3, 1 }, n = 3, t = 1700000000, c = 7, s = 9, name = "Old Name",
+                        supply = { complete = true, lots = { { 100, 3, 2, "" }, { 50, 1, 1, "" } } } },
+              [200] = { p = {}, q = {}, n = 0, t = 1700000000 },
+              [300] = { p = { 1.5 }, q = { 1 }, n = 1, t = 1700000000, e = "INVTYPE_HEAD", name = "Own Name", supply = { lots = "3,2,1,item:300" } },
+              [400] = { p = { 1 }, q = { 1 }, n = 1, t = 1700000000, odd = 1 },
+              [500] = { p = { 1 }, q = { 1 }, n = 1, t = 1700000000, supply = { complete = true, lots = { { 1, 1, 1 } } } } },
+    [old] = { [100] = { p = { 1 }, q = { 1 }, n = 1, t = 1 } } })
+  db.prices.ahByHouse, db.prices.names = true, { [100] = "Old Name", [300] = "Names Name" }
+  db.prices.scans = { [key] = { finishedAt = 1700000000 }, [old] = { finishedAt = 1700000000 - 31 * 86400 } }
+  local h = fresh({ db = db, realm = REALM, player = "Horde", npc = "Horde", listings = {}, replicate = { { 100, 1, 10 } } })
+  h.event("ADDON_LOADED", "SomeOtherAddon")
+  assert(type(db.prices.ah[key][100]) == "table", "another addon's ADDON_LOADED packs nothing")
+  h.event("ADDON_LOADED", "KutzInventory")
+  local ah = db.prices.ah[key]
+  assert(ah[100] == "1700000000|3|7|9||34,50|3,1|=100,3,2,;50,1,1,", "packed with names[id]: " .. tostring(ah[100]))
+  assert(ah[200] == "1700000000|0||||||", "packed, none listed: " .. tostring(ah[200]))
+  assert(ah[300] == "1700000000|1|||INVTYPE_HEAD|1.5|1|!3,2,1,item:300|Own Name", "packed with its own name: " .. tostring(ah[300]))
+  assert(type(ah[400]) == "table" and type(ah[500]) == "table", "an unknown key or a stack without its variant stays a table")
+  assert(db.prices.ah[old] == nil and db.prices.scans[old], "a house last read over 30 days ago is dropped, its scan record kept")
+  local back = h.ns.UnpackAH(ah[100], db.prices.names[100])
+  assert(back.name == "Old Name" and back.p[2] == 50 and back.q[1] == 3 and back.n == 3 and back.t == 1700000000 and back.c == 7
+         and back.s == 9 and back.e == nil and back.supply.complete == true and back.supply.lots == "100,3,2,;50,1,1,", "unpacked")
+  back = h.ns.UnpackAH(ah[300], db.prices.names[300])
+  assert(back.name == "Own Name" and back.p[1] == 1.5 and back.supply.complete == false and back.e == "INVTYPE_HEAD", "unpacked, own name")
+  assert(h.ns.PackAH({ p = { 0.1 + 0.2 }, q = { 1 }, n = 1 }, nil) == "|1||||" .. string.format("%.17g", 0.1 + 0.2) .. "|1|", "a fraction reads back exactly: " .. tostring(h.ns.PackAH({ p = { 0.1 + 0.2 }, q = { 1 }, n = 1 }, nil)))
+  -- the Horde house names item 100 "Item 100": the Alliance entry keeps "Old Name"
+  h.event("AUCTION_HOUSE_SHOW"); h.ns.StartAH(false, true)
+  assert(db.prices.lastFull == nil, "the 15-minute wait is not stamped before the download arrives")
+  h.event("REPLICATE_ITEM_LIST_UPDATE")
+  assert(db.prices.lastFull == 1700000000, "the 15-minute wait starts when the download arrives")
+  for _ = 1, 40 do if h.running() then h.tick(0.1) end end
+  assert(db.prices.names[100] == "Item 100" and db.prices.ah[horde][100].name == "Item 100", "the new name")
+  assert(ah[100] == "1700000000|3|7|9||34,50|3,1|=100,3,2,;50,1,1,|Old Name", "the packed entry kept its name: " .. tostring(ah[100]))
+  h.event("PLAYER_LOGOUT")
+  assert(type(db.prices.ah[horde][100]) == "string", "this session's scan is packed at logout")
+end
+-- 13) a finished scan drops the house's items it did not read again; a stopped one keeps them
+do
+  local key = REALM .. "|alliance"
+  local db = recipeDB({ a = char(REALM, "Alliance", { 100 }) }, { [key] = { [777] = { p = { 5 }, q = { 1 }, n = 1, t = 1 }, [778] = "1|1||||5|1|" } })
+  db.prices.ahByHouse = true
+  local h = fresh({ db = db, realm = REALM, player = "Alliance", npc = "Alliance", listings = { [100] = { { 5, 1 } } } })
+  h.event("AUCTION_HOUSE_SHOW"); h.ns.StartAH(true)
+  h.tick(0.1); h.event("COMMODITY_SEARCH_RESULTS_UPDATED", h.queries[#h.queries])
+  h.event("AUCTION_HOUSE_CLOSED"); h.tick(0.1)
+  assert(db.prices.ah[key][777] and db.prices.ah[key][778], "a stopped scan keeps the older readings")
+  h.event("AUCTION_HOUSE_SHOW"); h.ns.StartAH(true)
+  local guard = 0
+  while h.running() and guard < 200 do
+    guard = guard + 1
+    local before = #h.queries
+    h.tick(0.1)
+    if #h.queries > before then h.event("COMMODITY_SEARCH_RESULTS_UPDATED", h.queries[#h.queries]) end
+  end
+  assert(db.prices.ah[key][777] == nil and db.prices.ah[key][778] == nil and db.prices.ah[key][100], "a finished scan keeps only what it read")
+end
+-- 14) the whole-AH download is read a few milliseconds a frame (debugprofilestop), and saved the same way
+do
+  local key, calls, rows = REALM .. "|alliance", 0, {}
+  for i = 1, 1000 do rows[i] = { 100 + (i % 50), 1, 10 + i } end
+  local db = recipeDB({ a = char(REALM, "Alliance", { 100 }) })
+  local h = fresh({ db = db, realm = REALM, player = "Alliance", npc = "Alliance", listings = {}, replicate = rows,
+                    profile = function() calls = calls + 1; return calls * 2 end })
+  h.event("AUCTION_HOUSE_SHOW"); h.ns.StartAH(false, true); h.event("REPLICATE_ITEM_LIST_UPDATE")
+  local ticks = 0
+  for _ = 1, 100 do if h.running() then h.tick(0.1); ticks = ticks + 1 end end
+  assert(not h.running() and ticks >= 14, "read in slices: " .. ticks .. " frames")
+  local ah = db.prices.ah[key]
+  assert(ah[100] and ah[100].n == 20 and ah[100].p[1] == 60 and ah[100].p[2] == 110 and ah[100].p[3] == 160, "the 3 cheapest, cheapest first: " .. tostring(ah[100] and ah[100].p[1]))
+  assert(ah[149] and ah[149].n == 20 and db.prices.scans[key].rows == 1000 and db.prices.scans[key].complete == true, "every listing read")
+end
+print("OK prices per auction house, scan records, legacy migration, no-answer items left out, whole-AH scans, item names, exact supply, vendor prices read again each session, packed at rest, old houses dropped, finished scans pruned, read and saved in slices")
 `;
 
 const L = lauxlib.luaL_newstate();

@@ -12,6 +12,8 @@
 --   names[itemID]  = item names learned so far (account-wide), filled in after each whole-AH read.
 --   ah[house][itemID].supply = { complete, lots = "buyout,count,stacks,variant;..." } after a whole-AH read: every
 --                    buyout stack (see LotsText). Older saves have lots = { { buyout, count, stacks, variant }, ... }.
+--   At rest (after a logout, and from the first load of an older save) each ah[house][itemID] is one string, see
+--                    PackAH below; a scan in this session writes tables. tools/convert.js reads both.
 --   scans[house]   = { startedAt, finishedAt, method = "full"|"search"|"legacy", complete, queued, answered,
 --                      houseSource = "npc"|"zone"|"player", addonVersion, region,
 --                      scope = "all"|"crafting", rows = listings in the whole-AH download }   the last scan of that house
@@ -92,6 +94,119 @@ end
 ns.MigrateLegacyAH = MigrateLegacyAH       -- for the offline checks
 
 ---------------------------------------------------------------------------
+-- AH entries at rest: one string per item instead of 3 to 5 tables. A whole-AH read is thousands of items, and a
+-- table per entry (and per price list) was most of the addon's memory and most of the saved file. At logout, and at
+-- the first load of an older save, every entry is packed as
+--   "t|n|c|s|e|p1,p2,p3|q1,q2,q3|lots[|name]"
+-- t, n, c, s, e as in the table ("" = none); lots "" = no supply, else "=" (complete) or "!" (not complete) and the
+-- LotsText string; name left out = prices.names[itemID], an empty last field = no name. An entry that does not fit
+-- exactly (an unknown key, a number that would not read back the same) stays a table. tools/convert.js turns both
+-- shapes into the same documents. Prices of a house whose last scan is more than 30 days old are dropped.
+---------------------------------------------------------------------------
+local AH_KEYS = { p = true, q = true, n = true, t = true, c = true, s = true, e = true, name = true, supply = true }
+local STALE_HOUSE = 30 * 24 * 3600
+local PACKED_HEAD = "^([^|]*|[^|]*|[^|]*|[^|]*|[^|]*|[^|]*|[^|]*|[^|]*)(.*)$"
+local function Num(x)                                   -- a number as text that reads back as the same number
+    if type(x) ~= "number" or x ~= x or x == math.huge or x == -math.huge then return nil end
+    if x == math.floor(x) and math.abs(x) < 2 ^ 53 then return string.format("%.0f", x) end
+    return string.format("%.17g", x)
+end
+local function Opt(x) if x == nil then return "" end return Num(x) end
+local function Count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+local function NumList(t)                               -- a plain list of numbers as "a,b,c"
+    if type(t) ~= "table" then return nil end
+    local n = Count(t)
+    if n ~= #t then return nil end
+    local parts = {}
+    for i = 1, n do parts[i] = Num(t[i]); if not parts[i] then return nil end end
+    return table.concat(parts, ",")
+end
+local function SupplyText(supply)
+    if supply == nil then return "" end
+    if type(supply) ~= "table" then return nil end
+    for k in pairs(supply) do if k ~= "lots" and k ~= "complete" then return nil end end
+    local lots = supply.lots
+    if type(lots) == "table" then                       -- the shape before LotsText: a table per stack
+        local n = Count(lots)
+        if n ~= #lots then return nil end
+        local parts = {}
+        for i = 1, n do
+            local lot = lots[i]
+            if type(lot) ~= "table" then return nil end
+            local b, c, k, v = lot[1], lot[2], lot[3], lot[4]
+            if type(b) ~= "number" or type(c) ~= "number" or type(k) ~= "number" or type(v) ~= "string" then return nil end
+            local text = b .. "," .. c .. "," .. k .. "," .. v
+            -- whole numbers written out in digits (as LotsText writes them), a variant without separators
+            if not text:find("^%-?%d+,%-?%d+,%-?%d+,[^,;|]*$") or Count(lot) ~= 4 then return nil end
+            parts[i] = text
+        end
+        lots = table.concat(parts, ";")
+    elseif type(lots) ~= "string" or lots:find("|", 1, true) then return nil end
+    return (supply.complete == true and "=" or "!") .. lots
+end
+-- known = prices.names[id]. Returns the packed string, or nil when the entry must stay a table.
+local function PackAH(v, known)
+    if type(v) ~= "table" then return nil end
+    for k in pairs(v) do if not AH_KEYS[k] then return nil end end
+    local e, name = v.e, v.name
+    if e ~= nil and not (type(e) == "string" and e:match("^[%w_]+$")) then return nil end
+    if name ~= nil and (type(name) ~= "string" or name == "") then return nil end
+    local t, n, c, s = Opt(v.t), Opt(v.n), Opt(v.c), Opt(v.s)
+    local p, q, lots = NumList(v.p), NumList(v.q), SupplyText(v.supply)
+    if not (t and n and c and s and p and q and lots) then return nil end
+    local packed = t .. "|" .. n .. "|" .. c .. "|" .. s .. "|" .. (e or "") .. "|" .. p .. "|" .. q .. "|" .. lots
+    if name == known then return packed end
+    return packed .. "|" .. (name or "")
+end
+local function Numbers(text)
+    local out = {}
+    for x in text:gmatch("[^,]+") do out[#out + 1] = tonumber(x) end
+    return out
+end
+-- the table a packed entry stands for (offline checks; the addon itself never needs to read one back)
+local function UnpackAH(packed, known)
+    if type(packed) ~= "string" then return packed end
+    local t, n, c, s, e, p, q, lots, rest = packed:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)(.*)$")
+    if not t then return nil end
+    local name = known
+    if rest ~= "" then name = rest:sub(2); if name == "" then name = nil end end
+    local v = { t = tonumber(t), n = tonumber(n), c = tonumber(c), s = tonumber(s), e = e ~= "" and e or nil,
+                p = Numbers(p), q = Numbers(q), name = name }
+    if lots ~= "" then v.supply = { complete = lots:sub(1, 1) == "=", lots = lots:sub(2) } end
+    return v
+end
+-- Packed entries without their own name use names[id]. Before names[id] changes, they keep the old one.
+local function PinName(p, id, old)
+    if old == nil then return end
+    for _, house in pairs(p.ah) do
+        local v = type(house) == "table" and house[id]
+        if type(v) == "string" then
+            local _, rest = v:match(PACKED_HEAD)
+            if rest == "" then house[id] = v .. "|" .. old end
+        end
+    end
+end
+local function CompactAH(p, now)
+    local names = p.names
+    for key, house in pairs(p.ah) do
+        if type(key) == "string" and type(house) == "table" then
+            local s = p.scans[key]
+            if now and type(s) == "table" and type(s.finishedAt) == "number" and now - s.finishedAt > STALE_HOUSE then
+                p.ah[key] = nil                                -- the scan record stays: it says when the house was read
+            else
+                for id, v in pairs(house) do
+                    if type(v) == "table" then
+                        local packed = PackAH(v, names[id])
+                        if packed then house[id] = packed end
+                    end
+                end
+            end
+        end
+    end
+end
+ns.PackAH, ns.UnpackAH, ns.CompactAH = PackAH, UnpackAH, CompactAH   -- for the offline checks
+
+---------------------------------------------------------------------------
 -- which auction house this is
 ---------------------------------------------------------------------------
 local NEUTRAL_TOWNS = { ["Booty Bay"] = true, ["Gadgetzan"] = true, ["Everlook"] = true }
@@ -117,8 +232,7 @@ local wantSell, askedSell = {}, {}
 local function RecordSell(id)
     local p = P()
     if not (p and id) or askedSell[id] then return end
-    local info = { Try(C_Item and C_Item.GetItemInfo or GetItemInfo, id) }
-    local sellPrice = Plain(info[11])
+    local sellPrice = Plain((select(11, Try(C_Item and C_Item.GetItemInfo or GetItemInfo, id))))
     if type(sellPrice) == "number" then p.sell[id] = sellPrice; wantSell[id] = nil; askedSell[id] = true
     else
         wantSell[id] = true
@@ -226,7 +340,9 @@ local scan = { queue = nil, pos = 0, waitingFor = nil, waited = 0, found = 0, no
                full = nil,                               -- full = the whole-AH download in progress (see below)
                house = nil, houseSource = nil, houseKey = nil, method = nil, startedAt = nil }
 local FULL_COOLDOWN = 15 * 60                            -- the game allows one whole-AH download about every 15 minutes
-local FULL_ROWS_PER_FRAME = 4000                         -- reading the download a slice at a time, so the game doesn't stutter
+local FULL_BUDGET_MS = 6                                 -- reading the download a slice at a time, so the game doesn't stutter
+local FULL_ROWS_PER_FRAME = 4000                         -- the slice without debugprofilestop
+local Clock = type(debugprofilestop) == "function" and debugprofilestop or nil
 local runner = CreateFrame("Frame")
 runner:Hide()
 
@@ -244,7 +360,9 @@ end
 local function Save(id, prices, qtys, n, name, supply)
     local p = P()
     if not (p and scan.houseKey) then return end
-    if name then p.names[id] = name else name = p.names[id] end       -- remembered across scans (see below)
+    if name then                                                       -- remembered across scans (see below)
+        if p.names[id] ~= name then PinName(p, id, p.names[id]); p.names[id] = name end
+    else name = p.names[id] end
     local into = p.ah[scan.houseKey] or {}
     p.ah[scan.houseKey] = into
     local c, s, e = ItemClass(id)
@@ -257,22 +375,30 @@ end
 -- missing ones are requested (about 100 a second, only while some are missing) and remembered in prices.names.
 -- The next scan uses them; the server keeps a name it already has when a later scan omits it.
 ---------------------------------------------------------------------------
-local wantName, nameQueue, namer = {}, {}, nil
+local wantName, nameQueue, nameQueued, namer = {}, {}, {}, nil
 local function RecordName(id)
     local p = P()
     if not p then return true end
     local name = Plain(Try(C_Item and C_Item.GetItemNameByID, id))
     if type(name) ~= "string" or name == "" then return false end
+    if p.names[id] ~= name then PinName(p, id, p.names[id]) end
     p.names[id], wantName[id] = name, nil
     for _, house in pairs(p.ah) do
-        if type(house) == "table" and type(house[id]) == "table" and not house[id].name then house[id].name = name end
+        local v = type(house) == "table" and house[id]
+        if type(v) == "table" and not v.name then v.name = name
+        elseif type(v) == "string" then                               -- packed without a name: now it has names[id]
+            local head, rest = v:match(PACKED_HEAD)
+            if rest == "|" then house[id] = head end
+        end
     end
     return true
 end
 local function QueueMissingNames(ids)
     local p = P()
     if not p then return end
-    for _, id in ipairs(ids) do if not p.names[id] then nameQueue[#nameQueue + 1] = id end end
+    for _, id in ipairs(ids) do
+        if not p.names[id] and not nameQueued[id] then nameQueue[#nameQueue + 1], nameQueued[id] = id, true end
+    end
     if #nameQueue == 0 then return end
     if not namer then
         namer = CreateFrame("Frame")
@@ -283,6 +409,7 @@ local function QueueMissingNames(ids)
             for _ = 1, 10 do
                 local id = table.remove(nameQueue)
                 if not id then self:Hide(); return end
+                nameQueued[id] = nil
                 if not RecordName(id) then
                     wantName[id] = true
                     Try(C_Item and C_Item.RequestLoadItemDataByID, id)
@@ -308,6 +435,7 @@ local function ReadCommodity(id)
     Save(id, prices, qtys, n)
 end
 
+local function ByUnit(a, b) return a[1] < b[1] end
 local function ReadItem(itemKey)
     local id = itemKey.itemID
     local rows = {}
@@ -317,7 +445,7 @@ local function ReadItem(itemKey)
         local buyout, q = r and Plain(r.buyoutAmount), r and (Plain(r.quantity) or 1)
         if buyout and buyout > 0 and q and q > 0 then rows[#rows + 1] = { buyout / q, q } end
     end
-    table.sort(rows, function(a, b) return a[1] < b[1] end)
+    table.sort(rows, ByUnit)
     local prices, qtys = {}, {}
     for i = 1, math.min(#rows, 3) do prices[i] = math.floor(rows[i][1] + 0.5); qtys[i] = rows[i][2] end
     Save(id, prices, qtys, n)
@@ -336,6 +464,14 @@ local function Finish(why, stopped)
                 houseSource = scan.houseSource, addonVersion = AddonVersion(), region = Plain(Try(GetCurrentRegion)),
                 scope = scan.all and "all" or "crafting", rows = scan.rows,
             }
+            -- a finished scan: an item it did not read again is from an older scan (never part of this one's prices)
+            local house = not stopped and scan.startedAt and p.ah[scan.houseKey]
+            if type(house) == "table" then
+                for id, v in pairs(house) do
+                    local t = type(v) == "table" and v.t or type(v) == "string" and tonumber(v:match("^[^|]*"))
+                    if type(t) == "number" and t < scan.startedAt then house[id] = nil end
+                end
+            end
         end
         if scan.all and not stopped then
             Say(string.format("whole AH read: %d listings, %d different items.", scan.rows or 0, scan.found))
@@ -365,8 +501,53 @@ local function LotsText(lots)
     return table.concat(parts, ";")
 end
 
+-- Past the deadline? Checked every 64 rows. Without debugprofilestop, a fixed number of rows per frame.
+local function OutOfTime(deadline, done)
+    if done % 64 ~= 0 then return false end
+    if deadline then return Clock() > deadline end
+    return done >= FULL_ROWS_PER_FRAME
+end
+
+-- After the last row: the items are saved a frame's budget at a time too (a whole-AH read is about 12,000 items).
+local function SaveStep(f, deadline)
+    local p = P()
+    if not f.saving then
+        f.saving, f.saveAt = true, 1
+        scan.badRows = f.bad or 0
+        if f.all then
+            -- the whole AH, every item: this replaces the house's prices (an item not in it is not listed now).
+            -- With unreadable listings an absent item might just be unreadable, so keep the old prices instead.
+            if p and scan.houseKey and scan.badRows == 0 then p.ah[scan.houseKey] = {} end
+            local ids = {}
+            for id in pairs(f.rows) do ids[#ids + 1] = id end
+            table.sort(ids)
+            scan.queue = ids
+        end
+    end
+    local queue, k = scan.queue, f.saveAt
+    while k <= #queue do
+        local id = queue[k]
+        local supply = f.supply and f.supply[id]
+        if supply then
+            if scan.badRows > 0 then supply.complete = false end
+            if type(supply.lots) == "table" then supply.lots = LotsText(supply.lots) end
+        end
+        local prices, qtys = {}, {}
+        for j, r in ipairs(f.rows[id] or {}) do prices[j] = math.ceil(r[1]); qtys[j] = r[2] end
+        Save(id, prices, qtys, f.listings[id] or 0, f.names[id], supply)
+        k = k + 1
+        if k <= #queue and OutOfTime(deadline, k - f.saveAt) then break end
+    end
+    if k <= #queue then f.saveAt = k; return end
+    f.saveAt = k
+    if f.all then QueueMissingNames(queue) end
+    return scan.badRows > 0 and "partial" or "done"
+end
+
 local function FullStep()
     local f = scan.full
+    local deadline = Clock and Clock() + FULL_BUDGET_MS
+    if f.saving then return SaveStep(f, deadline) end
     if not f.total then
         if not f.readyAt then                                 -- still waiting for the download
             if GetTime() - f.started > 60 then return "timeout" end
@@ -376,9 +557,12 @@ local function FullStep()
         f.total, f.i = Plain(Try(AH.GetNumReplicateItems)) or 0, 0
         if f.total == 0 then return "timeout" end
         scan.rows = f.total
+        f.supply, f.lotKeys, f.class = f.supply or {}, f.lotKeys or {}, f.class or {}
     end
-    local stop = math.min(f.total, f.i + FULL_ROWS_PER_FRAME)
-    for i = f.i, stop - 1 do                                  -- the download is numbered from 0
+    local i, total, first = f.i, f.total, f.i
+    local wanted, all, rows, listings, names = f.wanted, f.all, f.rows, f.listings, f.names
+    local supplies, lotKeys, classes = f.supply, f.lotKeys, f.class
+    while i < total do                                        -- the download is numbered from 0
         local ok, count, buyout, id, name = pcall(ReplicateRow, i)  -- count, buyout, item ID and item name: never the seller
         local readable = ok and type(id) == "number" and id >= 1 and id % 1 == 0
             and type(count) == "number" and count >= 1 and count % 1 == 0
@@ -386,69 +570,52 @@ local function FullStep()
         -- An unreadable listing is skipped and counted, never fatal: the rest of the download is still good.
         -- It does make the snapshot incomplete (see the end of the download below).
         if not readable then f.bad = (f.bad or 0) + 1 end
-        if readable and (f.all or f.wanted[id]) and buyout and buyout > 0 then
+        if readable and (all or wanted[id]) and buyout and buyout > 0 then
             local unit = buyout / count
             -- Preserve every purchasable stack. Never reconstruct a stack's buyout from its rounded unit price.
-            f.supply, f.lotKeys = f.supply or {}, f.lotKeys or {}
-            local supply = f.supply[id] or { lots = {}, complete = true }
-            f.supply[id], f.lotKeys[id] = supply, f.lotKeys[id] or {}
+            local supply = supplies[id]
+            if not supply then supply = { lots = {}, complete = true }; supplies[id], lotKeys[id] = supply, {} end
             -- class asked once per item, not once per listing (an item can have thousands); false = no answer
-            f.class = f.class or {}
-            local c = f.class[id]
-            if c == nil then c = ItemClass(id) or false; f.class[id] = c end
+            local c = classes[id]
+            if c == nil then c = ItemClass(id) or false; classes[id] = c end
             if c == false then c = nil end
             local variant = ""
             if c == 2 or c == 4 then
                 local link = Plain(Try(AH.GetReplicateItemLink, i))
                 variant = type(link) == "string" and link:match("(item:[%d:%-]+)") or "unknown"
             elseif c == nil then variant = "unknown" end
-            local key = tostring(buyout) .. "/" .. tostring(count) .. "/" .. variant
-            local lot = f.lotKeys[id][key]
+            local key = buyout .. "/" .. count .. "/" .. variant
+            local lot = lotKeys[id][key]
             if lot then lot[3] = lot[3] + 1 else
                 lot = { buyout, count, 1, variant }
-                supply.lots[#supply.lots + 1], f.lotKeys[id][key] = lot, lot
+                supply.lots[#supply.lots + 1], lotKeys[id][key] = lot, lot
             end
-            local top = f.rows[id] or {}
-            f.rows[id] = top
-            f.listings[id] = (f.listings[id] or 0) + 1
-            if not f.names[id] then name = Plain(name); if type(name) == "string" and name ~= "" then f.names[id] = name end end
-            if #top < 3 or unit < top[#top][1] then           -- keep the 3 cheapest, cheapest first
-                top[#top + 1] = { unit, count }
-                table.sort(top, function(a, b) return a[1] < b[1] end)
-                if #top > 3 then top[4] = nil end
+            local top = rows[id]
+            if not top then top = {}; rows[id] = top end
+            listings[id] = (listings[id] or 0) + 1
+            if not names[id] then name = Plain(name); if type(name) == "string" and name ~= "" then names[id] = name end end
+            local n = #top
+            if n < 3 or unit < top[n][1] then                 -- keep the 3 cheapest, cheapest first
+                local row = n == 3 and top[3] or {}           -- full: the dearest one goes
+                row[1], row[2] = unit, count
+                local at = n < 3 and n + 1 or 3
+                while at > 1 and unit < top[at - 1][1] do top[at] = top[at - 1]; at = at - 1 end
+                top[at] = row
             end
         end
+        i = i + 1
+        if OutOfTime(deadline, i - first) then break end
     end
-    f.i = stop
+    f.i = i
     if f.i < f.total then return end
-    scan.badRows = f.bad or 0
-    for _, supply in pairs(f.supply or {}) do
-        if scan.badRows > 0 then supply.complete = false end
-        if type(supply.lots) == "table" then supply.lots = LotsText(supply.lots) end
-    end
-    if f.all then
-        -- the whole AH, every item: this replaces the house's prices (an item not in it is not listed now).
-        -- With unreadable listings an absent item might just be unreadable, so keep the old prices instead.
-        local p = P()
-        if p and scan.houseKey and scan.badRows == 0 then p.ah[scan.houseKey] = {} end
-        local ids = {}
-        for id in pairs(f.rows) do ids[#ids + 1] = id end
-        table.sort(ids)
-        scan.queue = ids
-    end
-    for _, id in ipairs(scan.queue) do
-        local prices, qtys = {}, {}
-        for k, r in ipairs(f.rows[id] or {}) do prices[k] = math.ceil(r[1]); qtys[k] = r[2] end
-        Save(id, prices, qtys, f.listings[id] or 0, f.names[id], f.supply and f.supply[id])
-    end
-    if f.all then QueueMissingNames(scan.queue) end
-    return scan.badRows > 0 and "partial" or "done"
+    return SaveStep(f, deadline)
 end
 
 local StartSlow                                               -- the item-by-item search, below
 
 runner:SetScript("OnUpdate", function(_, elapsed)
-    if not scan.open then scan.full = nil; Finish("stopped (AH closed)", true); return end
+    -- once the download is read, its items are saved even if the AH closes meanwhile (a part-saved house is worse)
+    if not scan.open and not (scan.full and scan.full.saving) then scan.full = nil; Finish("stopped (AH closed)", true); return end
     if scan.full then
         local ok, result = pcall(FullStep)
         if (not ok or result == "timeout") and scan.all then
@@ -496,6 +663,7 @@ local function LastFull() local p = P(); return p and p.lastFull or 0 end
 local function StartAH(slow, all)
     if not (AH and AH.SendSearchQuery and AH.MakeItemKey) then Say("this client has no auction house functions for addons."); return end
     if not scan.open then Say("open the auction house first, then type /kinv ah."); return end
+    if scan.full and scan.full.saving then Say("saving the AH read, a moment..."); return end
     if scan.queue then scan.full = nil; Finish("stopped", true); return end   -- /kinv ah again stops it
     if not scan.houseKey then Say("could not tell which auction house this is (realm or faction unknown)."); return end
     scan.all, scan.rows = all and true or false, nil
@@ -511,7 +679,6 @@ local function StartAH(slow, all)
         scan.startedAt, scan.method = time(), "full"
         scan.queue, scan.pos, scan.found, scan.none, scan.timedOut, scan.waitingFor = {}, 0, 0, 0, 0, nil
         scan.full = { all = true, wanted = {}, rows = {}, listings = {}, names = {}, started = GetTime() }
-        P().lastFull = time()
         Try(AH.ReplicateItems)
         Say("reading the whole auction house, every item (a few seconds)...")
         runner:Show()
@@ -539,7 +706,6 @@ local function StartAH(slow, all)
     scan.queue, scan.pos, scan.found, scan.none, scan.timedOut, scan.waitingFor = queue, 0, 0, 0, 0, nil
     scan.method = "full"
     scan.full = { wanted = wanted, rows = {}, listings = {}, names = {}, started = GetTime() }
-    P().lastFull = time()                                    -- remembered across /reload: the game's wait is too
     Try(AH.ReplicateItems)
     Say(string.format("reading the whole auction house for %d crafting items (a few seconds)...", #queue))
     runner:Show()
@@ -552,16 +718,25 @@ ns.StartAH = StartAH
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "MERCHANT_SHOW", "MERCHANT_UPDATE", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED",
                      "COMMODITY_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_UPDATED", "GET_ITEM_INFO_RECEIVED",
-                     "REPLICATE_ITEM_LIST_UPDATE" }) do
+                     "REPLICATE_ITEM_LIST_UPDATE", "MERCHANT_CLOSED", "ADDON_LOADED", "PLAYER_LOGOUT" }) do
     pcall(ev.RegisterEvent, ev, e)
 end
-local vendorPending = false
+local vendorPending, merchantOpen = false, false
+local function VendorRetry() vendorPending = false; if merchantOpen then pcall(ScanVendor) end end
 ev:SetScript("OnEvent", function(_, event, a)
     if event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
+        merchantOpen = true
         pcall(ScanVendor)                      -- capture ready rows now, even if the vendor closes before the retry
         if not vendorPending then
             vendorPending = true
-            C_Timer.After(0.5, function() vendorPending = false; pcall(ScanVendor) end)
+            C_Timer.After(0.5, VendorRetry)
+        end
+    elseif event == "MERCHANT_CLOSED" then merchantOpen = false
+    elseif event == "ADDON_LOADED" or event == "PLAYER_LOGOUT" then
+        -- pack the AH entries (an older save's at its first load, this session's scans at logout)
+        if event == "PLAYER_LOGOUT" or a == ADDON then
+            local p = KutzInventoryDB and P()
+            if p then pcall(CompactAH, p, time()) end
         end
     elseif event == "AUCTION_HOUSE_SHOW" then
         scan.open = true
@@ -575,7 +750,13 @@ ev:SetScript("OnEvent", function(_, event, a)
     elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
         if scan.waitingFor and type(a) == "table" and a.itemID == scan.waitingFor then scan.waitingFor = nil; pcall(ReadItem, a) end
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
-        if scan.full then scan.full.readyAt = GetTime() end
+        if scan.full then
+            if not scan.full.readyAt then                    -- the game's wait starts now; remembered across /reload
+                local p = P()
+                if p then p.lastFull = time() end
+            end
+            scan.full.readyAt = GetTime()                    -- settled 1 s after the last update
+        end
     elseif event == "GET_ITEM_INFO_RECEIVED" then
         if a and wantSell[a] then RecordSell(a) end
         if a and wantName[a] then RecordName(a) end
