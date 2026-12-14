@@ -13,7 +13,7 @@ const { convertSavedVariables, parseSavedVariables } = require("./convert");
 const LOGOUT = `
 local db, obs = KutzInventoryDB, KutzInventoryObsDB
 if NS.CompactAH and db and db.prices then NS.CompactAH(db.prices, time()) end
-if NS.PackObservations and obs then NS.PackObservations(obs) end
+if NS.PackObservations and obs then NS.PackObservations(obs, true) end
 if NS.Saved and NS.Saved.ShareLearned and db then NS.Saved.ShareLearned(db) end
 `;
 
@@ -44,6 +44,13 @@ function fixture() {
    { where: { map: 0, uiMap: 1430, x: 0.1234567891234, y: 1e-5 } }, { where: { map: -1, uiMap: 3e14, x: 1 / 3 } },
    { where: { map: 1, zone: "Elwynn" } }, { where: {} }, { where: { itype: "party", difficulty: 1 } }]
     .forEach((o, i) => obs.events.push({ ...base, id: "bench1-9" + String(i).padStart(5, "0"), t: base.t + 1 + i, ...o }));
+  // loot lists and sources: odd ones stay tables, the rest pack
+  const it = base.items[0] || { id: 2589, n: 1, link: "item:2589" };
+  [{ items: [{ ...it, won: true }, { id: 7, n: 2.5 }] }, { items: [] }, { items: [{ ...it, won: false }] }, { items: [{ ...it, link: "a\u001eb" }] },
+   { items: [{ ...it, odd: 1 }] }, { items: [{ id: 3 }] }, { items: [{ ...it, link: "" }] },
+   { src: { ...base.src, encounter: 1084, threshold: 2, by: "flip", via: "roll" } }, { src: {} }, { src: { ...base.src, odd: true } },
+   { src: { kind: "mob", npc: 1e15 + 0.5 } }, { src: { kind: "a\u001fb", npc: 1 } }, { src: { kind: "disenchant", item: 2589 } }]
+    .forEach((o, i) => obs.events.push({ ...base, id: "bench1-8" + String(i).padStart(5, "0"), t: base.t + 20 + i, ...o }));
   // learned recipes: rows that cannot say exactly what the record says stay whole
   const keys = Object.keys(db.chars).sort(), one = db.chars[keys[0]], two = db.chars[keys[1]];
   const book = Object.values(one.recipes)[0].recipes, alt = Object.values(two.recipes)[0].recipes;
@@ -102,6 +109,11 @@ function shapes(text) {
     if (!(house instanceof Map)) continue;
     for (const v of house.values()) { if (typeof v === "string") packed++; else tables++; }
   }
+  let lootPacked = 0, lootTables = 0;
+  if (obs && obs.get("events") instanceof Map) for (const e of obs.get("events").values()) {
+    if (!(e instanceof Map) || e.get("type") !== "loot") continue;
+    for (const k of ["items", "src"]) { if (typeof e.get(k) === "string") lootPacked++; else if (e.get(k) instanceof Map) lootTables++; }
+  }
   let rows = 0, whole = 0, lists = 0;
   for (const c of db.get("chars").values()) {
     if (!(c instanceof Map) || !(c.get("recipes") instanceof Map)) continue;
@@ -112,7 +124,7 @@ function shapes(text) {
     }
   }
   return { packedAH: packed, tableAH: tables, whoPool: obs && obs.get("whoPool") instanceof Map ? obs.get("whoPool").size : 0,
-           learnedRows: rows, learnedWhole: whole, wholeLists: lists, schematics: db.get("learnedBook") instanceof Map ? db.get("learnedBook").size : 0 };
+           lootPacked, lootTables, learnedRows: rows, learnedWhole: whole, wholeLists: lists, schematics: db.get("learnedBook") instanceof Map ? db.get("learnedBook").size : 0 };
 }
 
 module.exports = { fixture, roundTrip, shapes, documents, LOGOUT };

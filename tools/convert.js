@@ -1247,11 +1247,34 @@ function exportKills(obsDbs) {
 // Events at rest since KutzInventory 1.25.0 (Observations.lua pack): who is an index into the file's whoPool, where is
 // "map|uiMap|itype|difficulty|x|y" ("" = none). Back to the tables they stand for, so both shapes export the same.
 const OBS_WHERE_FIELDS = ["map", "uiMap", "itype", "difficulty", "x", "y"];
+// A loot event's items and src at rest: items "id\x1fn\x1fwon\x1flink\x1e..." ("" = none; won "1" = true), src the
+// fields below joined by \x1f. An empty field was not there; the text fields are strings, the others numbers.
+const OBS_SRC_FIELDS = ["kind", "npc", "object", "item", "guid", "level", "via", "encounter", "threshold", "by"];
+const OBS_SRC_TEXT = new Set(["kind", "guid", "via", "by"]);
+function unpackObsItems(text) {
+  if (text === "") return [];
+  return text.split("\x1e").map((entry) => {
+    const f = entry.split("\x1f"), it = {};
+    if (f[0] !== "" && f[0] !== undefined) it.id = Number(f[0]);
+    if (f[1] !== "" && f[1] !== undefined) it.n = Number(f[1]);
+    if (f[2] === "1") it.won = true;
+    if (f[3] !== "" && f[3] !== undefined) it.link = f[3];
+    return it;
+  });
+}
+function unpackObsSrc(text) {
+  const f = text.split("\x1f"), s = {};
+  OBS_SRC_FIELDS.forEach((k, i) => { if (f[i] !== undefined && f[i] !== "") s[k] = OBS_SRC_TEXT.has(k) ? f[i] : Number(f[i]); });
+  return s;
+}
 function unpackObsEvent(e, pool) {
   if (!e || typeof e !== "object") return e;
   const packedWho = typeof e.who === "number", packedWhere = typeof e.where === "string";
-  if (!packedWho && !packedWhere) return e;
+  const packedLoot = e.type === "loot" && (typeof e.items === "string" || typeof e.src === "string");
+  if (!packedWho && !packedWhere && !packedLoot) return e;
   const out = { ...e };
+  if (packedLoot && typeof e.items === "string") out.items = unpackObsItems(e.items);
+  if (packedLoot && typeof e.src === "string") out.src = unpackObsSrc(e.src);
   if (packedWho) out.who = pool && typeof pool === "object" ? pool[String(e.who)] : undefined;
   if (packedWhere) {
     const f = e.where.split("|"), w = {};
