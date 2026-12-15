@@ -1,5 +1,10 @@
 # Release notes
 
+## Companion 0.16.1
+
+- **No longer stuck on a refused upload.** The inventory snapshot that waits in `inventory.json.pending.json` until the site acknowledges it was sent again first at every Start. When the site refused it as invalid, for example the one Companion 0.15.0 built from KutzInventory 1.25.0's packed file (HTTP 400), the session stopped there, at every Start, and nothing more was uploaded until the file was deleted by hand. Now a snapshot the site refuses with HTTP 400, 413 or 422 is moved to `inventory.json.rejected.json` (the latest one only, kept for checking, never sent again), and a refused leftover is followed at once by a fresh export from the saved files. A fresh export refused that way still stops uploads until the next Start, as before, and that Start exports again instead of resending it. A pending file that is not valid JSON is set aside the same way. Other failures (network, 403, 426, 429, 5xx) keep the snapshot pending as before. `tools/inventory_export.js --upload` does the same.
+- Bundles KutzInventory 1.25.0 and sends inventory export 3.17.0, as 0.16.0.
+
 ## KutzInventory 1.25.0
 
 Export 3.17.0, unchanged: the upload is the same document as 1.24.0's. Companion 0.16.0 (below) bundles it. **Install Companion 0.16.0 or later before, or together with, this addon.** Older Companions cannot read its saved file, and the site refuses what they send. Built against fake-client checks and benchmarks; KutzInventory 1.25.0 has run on the owner's WoW Forever client since 2026-12-14.

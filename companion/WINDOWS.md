@@ -2,9 +2,11 @@
 
 This is the uploader called KutzUploader on wow.cr0m.com. The portable package targets Windows 10/11 x64, includes its Node runtime, and uses Windows .NET Framework for the settings/tray UI. No separate Node/npm install or administrator access is needed. Addon and bundle versions are independent: `build.json` identifies the app build; `AddOns/KutzInventory/KutzInventory.toc` identifies the included addon.
 
-## Companion 0.16.0 · KutzInventory 1.25.0
+## Companion 0.16.1 · KutzInventory 1.25.0
 
-This release reads the compact saved file that the bundled KutzInventory 1.25.0 writes. Auction house entries, loot lists, vendor and trainer rows, and recipes are kept as packed strings, which makes the file smaller and quicker for the game to load. **Install this Companion before, or together with, the bundled addon.** Companion 0.15.0 and older cannot read the packed file: they send no auction scans, and the site refuses their character upload (HTTP 400). The upload itself is the same export 3.17.0 as before, and saves from KutzInventory 1.24.0 as released still convert unchanged. When the site's trade plan includes craft rows, they are also written into KutzGold's `Plan.lua`. A busy upload is retried when the site asks, without re-reading the saved files.
+Companion 0.16.1 no longer gets stuck on an upload the site refuses. An inventory snapshot that waited from an earlier session (for example one Companion 0.15.0 built from KutzInventory 1.25.0's packed file) was sent again at every Start, and when the site refused it as invalid (HTTP 400), nothing more was uploaded. Now a snapshot the site refuses as invalid (HTTP 400, 413 or 422) is moved to `inventory.json.rejected.json`, is never sent again, and a fresh export from your saved files goes at once. Everything else is as in 0.16.0, and it bundles the same KutzInventory 1.25.0.
+
+Companion 0.16.0 reads the compact saved file that the bundled KutzInventory 1.25.0 writes. Auction house entries, loot lists, vendor and trainer rows, and recipes are kept as packed strings, which makes the file smaller and quicker for the game to load. **Install this Companion before, or together with, the bundled addon.** Companion 0.15.0 and older cannot read the packed file: they send no auction scans, and the site refuses their character upload (HTTP 400). The upload itself is the same export 3.17.0 as before, and saves from KutzInventory 1.24.0 as released still convert unchanged. When the site's trade plan includes craft rows, they are also written into KutzGold's `Plan.lua`. A busy upload is retried when the site asks, without re-reading the saved files.
 
 Companion 0.15.0 also writes the site's item prices into KutzGold's own `Interface/AddOns/KutzGold_Prices/Prices.lua` for the game's tooltips, when that addon is installed, and shows new trade alerts as one Windows notification from the tray icon (an alert is not announced again within 12 hours, also across Pause and Start). **Trade alerts (Windows notifications)** in Settings switches the notifications (default on, applied at once). `Plan.lua` and `Prices.lua` are the only two files the Companion writes in the game folder; both are rebuilt from checked values with the same rules.
 
@@ -49,7 +51,7 @@ The app does the tray/settings, credential storage, conversion, upload/retry and
 
 ## Retries, tray and startup
 
-Existing pending inventory is replayed on Start when character uploads are on, even if you changed the selected game/site. Inspect/delete old exports while stopped before changing whom/where you share. Local conversion writes both inventory and auctions even with just one upload category enabled.
+Existing pending inventory is replayed on Start when character uploads are on, even if you changed the selected game/site. From 0.16.1, if the site refuses that pending inventory as invalid (HTTP 400, 413 or 422), it is moved to `inventory.json.rejected.json` and a fresh export is sent at once; a fresh export refused that way still stops uploads until the next Start. Inspect/delete old exports while stopped before changing whom/where you share. Local conversion writes both inventory and auctions even with just one upload category enabled.
 
 Network/408/429/server failures retry at 1–60 seconds. Auction sends are spaced at least 10.5 seconds apart; 429 waits use `Retry-After` capped at 60 seconds, up to three attempts per send. Acknowledged scan timestamps prevent re-sending the same scan; HTTP 400/413/422 mark that scan rejected until a newer one exists. Permanent/key errors block session requests until corrected. Recognized account-link refusals retry every five minutes and on saves after you fix account linking on the site.
 
@@ -66,6 +68,7 @@ Windows sign-in startup is **off by default** and requires a remembered key. Whe
 - `settings.json`: client path, site and remember/pause/upload/trade alert preferences, never the key.
 - `inventory.json` and `auction-scans.json`: latest unencrypted private exports.
 - `inventory.json.pending.json`: unsent inventory, removed after success.
+- `inventory.json.rejected.json`: from 0.16.1, the last unsent inventory the site refused as invalid (HTTP 400, 413 or 422), kept for checking and never sent again. Safe to delete.
 - `inventory.json.ack.json`: server observation-acknowledgement marks, never the key.
 - `inventory.json.auctions-sent.json`: acknowledged/rejected scan times and rejection reasons.
 - `inventory.json.quest-cache-sent.json`: a short hash per quest the site accepted, per client build and locale, and the fingerprints of rejected quest-cache documents; never the key. Deleting it sends the whole quest cache once more. Interrupted writes can leave `.tmp` files.

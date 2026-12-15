@@ -1,6 +1,6 @@
 # KutzUI Companion (KutzUploader)
 
-**Companion 0.16.0 bundles KutzInventory 1.25.0.** See [release notes](../CHANGELOG.md) for the public release.
+**Companion 0.16.1 bundles KutzInventory 1.25.0.** See [release notes](../CHANGELOG.md) for the public release.
 
 The Windows tray app uploads KutzInventory saves to [wow.cr0m.com](https://wow.cr0m.com), the optional receiving website. The site calls it **KutzUploader**; its launcher is **KutzUICompanion.exe**. The addon is usable without uploading. Read the [full addon/data guide](../README.md) before sharing a game client used by several people.
 
@@ -23,7 +23,7 @@ A legacy saved origin of `https://cr0m.com` migrates to `https://wow.cr0m.com` o
 2. Start validates the game folder and takes a loopback TCP output lock on `127.0.0.1` (a path-derived port from 10000–29999). This listener closes incoming connections; it serves no API or exports.
 3. The worker reads each account's `KutzInventory.lua` and any sibling `KutzUI.lua` to select the latest addon-monitor report, plus any sibling `KutzGold.lua` if KutzGold is installed. The converter parses Lua values without executing the saved files. It writes inventory 3.x and an array of auction scans locally, even if only one upload switch is on.
 4. It sends the selected JSON to the configured site, gzipped and authenticated. Existing/pending data are sent at startup. It checks saved-file modification times/sizes (`KutzInventory.lua` and `KutzGold.lua`) every second and coalesces changes for roughly 400 ms before processing. A sibling monitor file change alone does not trigger a scan.
-5. Inventory is saved to an outbox before sending; acknowledgement deletes that pending file. The next session may replay it, including after switching game folders/sites. Pause and inspect/delete old exports while the app is stopped if changing whom/where you share.
+5. Inventory is saved to an outbox before sending; acknowledgement deletes that pending file. The next session may replay it, including after switching game folders/sites. If the site refuses it as invalid (HTTP 400, 413 or 422), it is moved to `inventory.json.rejected.json` and never sent again; a replay refused that way is followed by a fresh export at once. Pause and inspect/delete old exports while the app is stopped if changing whom/where you share.
 6. While running, transient errors retry at 1, 2, 4… seconds capped at 60 seconds, or later when the site sends `Retry-After` (also capped at 60 seconds); a retry of an unchanged save reuses its export instead of reading the saved files again. Auction requests are at least 10.5 seconds apart; 429 responses use `Retry-After` capped at 60 seconds with up to three attempts per send. Each house's scan is skipped once its timestamp has been acknowledged. HTTP 400/413/422 mark that auction scan rejected and skip it until a newer scan exists. Other permanent errors block session requests; correct settings/key and restart uploading. The two recognized account-link refusals keep watching and retry every five minutes or on a game save.
 7. With KutzGold installed, it asks for the trade plan after the first run and every 15 minutes, and writes it into `Interface/AddOns/KutzGold_Core/Plan.lua` ([Trade plan](#trade-plan-0140)) and the item prices into `Interface/AddOns/KutzGold_Prices/Prices.lua`; new trade alerts become a Windows notification ([Item prices and trade alerts](#item-prices-and-trade-alerts-0150)). Those are the only two files it writes under the game folder.
 8. Pause cancels polling/retries and aborts active upload requests. Exit closes stdin, waits for the worker and terminates it if needed. A request the server already received can still finish.
@@ -95,6 +95,7 @@ Pause is remembered across restarts and preserves the startup preference. Window
 | `%LOCALAPPDATA%/KutzUI/Companion/settings.json` | Game path, site, remember/pause, upload and trade alert preferences; never the key |
 | Same folder: `inventory.json`, `auction-scans.json` | Latest converted data, unencrypted |
 | Same folder: `inventory.json.pending.json` | Unacknowledged inventory snapshot, deleted after success |
+| Same folder: `inventory.json.rejected.json` | The last pending snapshot the site refused as invalid (HTTP 400, 413 or 422), kept for checking and never sent again; safe to delete |
 | Same folder: `inventory.json.ack.json` | Server observation-acknowledgement marks (no API key) |
 | Same folder: `inventory.json.auctions-sent.json` | Acknowledged/rejected scan timestamps and rejection reason |
 | Same folder: `inventory.json.quest-cache-sent.json` | Hashes of quests the site accepted per build/locale, rejected document fingerprints (no API key) |
