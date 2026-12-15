@@ -412,7 +412,7 @@ function learnedRecord(r, shared) {
   for (const k of Object.keys(s)) if (out[k] === undefined) out[k] = s[k];
   return out;
 }
-// Unlearned recipes' reagents at rest (KutzInventory 1.26.0, Saved.lua): a record's reagents may be one string, entries
+// Unlearned recipes' reagents at rest (KutzInventory 1.25.0, Saved.lua): a record's reagents may be one string, entries
 // joined by \x1e, each "quantity\x1frequired\x1fitemID\x1fcurrencyID\x1fname\x1falternatives\x1fslot" (an empty field was not
 // there; required "1" is true; alternatives joined by \x1d). -> the list of entries, fields in name order (the order a
 // saved file written in key order has), alternatives as the parser gives a Lua list ({ "1": id, ... }).
