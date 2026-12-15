@@ -2,10 +2,11 @@
 
 ## Companion 0.16.0
 
+- **Reads KutzInventory's compact saved file. Update Companion before, or together with, the bundled addon.** The bundled KutzInventory now keeps auction house entries, loot lists and their sources, vendor items, trainer rows, learned recipes and unlearned recipes' reagents as packed strings in `KutzInventory.lua`. `tools/convert.js` unpacks them, so the upload is the same export 3.17.0 as before. For a file in the older shapes it is byte-identical (`tools/roundtrip.js`). Companion 0.15.0 and older cannot read the packed strings. They send no auction scans, and the site refuses their inventory with HTTP 400 (`export.characters[n].recipes[n].unlearned[n].reagents[n] must be an object`). After that refusal they upload nothing more until restarted. Saves written by KutzInventory 1.24.0 as released still convert unchanged.
 - **Writes craft rows into KutzGold's `Plan.lua`.** When `GET /api/wow/gold-plan` includes optional `plan.craft` rows (both `craft` and `vendor-craft`, with `id`, `recipe`, `name`, `kind`, `qty`, `makes`, `castMs`, `sell`, `label`, `days`, `why`, and `mats` with `qty`, `per`, `max`, `vendor`, `vendorPrice`), `tools/gold_plan_writer.js` validates every field against strict integer/string/boolean bounds and writes `craft = { ... }` into `Interface/AddOns/KutzGold_Core/Plan.lua`. Plans without craft rows keep the exact `0.15.0` shape.
 - **Smoother upload retries.** A busy upload is retried when the server asks, without re-reading the saved files on retry.
-- **Bundled KutzInventory 1.24.0 performance improvements.** Whole-AH scans look up each item's class once instead of per listing, AH stacks save as compact strings instead of per-stack tables, and drop tracking allocates less garbage at load and when hitting its cap.
-- Bundles KutzInventory 1.24.0 and sends inventory export 3.17.0, as 0.15.0.
+- **Bundled KutzInventory 1.24.0: a smaller saved file and less work in the game.** The saved file is compact, as above. Whole-AH scans look up each item's class once instead of once per listing. Drop tracking makes less garbage at load and when its store hits its cap, and sizes its events a few at a time after a load. Player-only unit events are registered for the player only, and reputation and cooldown reads wait for the end of combat. `/kinv help` lists the commands, `/kinv perf` adds a memory summary, and an AH scan shows a small progress strip.
+- Bundles KutzInventory 1.24.0 and sends inventory export 3.17.0, as 0.15.0. The addon's version number is unchanged, but its saved file now uses the compact shapes above.
 
 ## Companion 0.15.0
 
