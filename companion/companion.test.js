@@ -1028,3 +1028,45 @@ test("Companion version stays consistent across session.js, package.json, packag
   assert.ok(source("README.md").includes(`Companion ${pkg.version} `));
   assert.ok(source("WINDOWS.md").includes(`Companion ${pkg.version} `));
 });
+
+// 0.16.1: a pending snapshot the site refuses as invalid (here one an older Companion built from a newer save) used to be
+// sent again at every Start, and every upload stopped on it. It is now set aside and a fresh export goes in its place.
+const inventoryOnly = { sendAuctions: false, sendQuestCache: false, sendGoldLedger: false, writeGoldPlan: false };
+test("a leftover snapshot the site refuses as invalid is set aside and a fresh export is sent", async t => {
+  const f = await fixture(t), events = [];
+  const pending = f.output + ".pending.json", rejected = f.output + ".rejected.json";
+  const stale = { schemaVersion: "3.17.0", characters: [{ name: "PendingOld" }] };
+  fs.writeFileSync(pending, JSON.stringify(stale));
+  const { seen, base } = await serve(t, (_url, n) => n === 1
+    ? [400, { ok: false, error: "export.characters[0].recipes[0].unlearned[0].reagents[0] must be an object" }]
+    : [200, { ok: true, id: n }]);
+  const session = await createSession({ ...f, ...inventoryOnly, base, key: "k", interval: 20, report: e => events.push(e) });
+  t.after(() => session.stop());
+  await until(() => seen.length === 2);
+  assert.equal(seen[0].body.characters[0].name, "PendingOld");
+  assert.equal(seen[1].body.characters[0].name, "Original");
+  assert.deepEqual(JSON.parse(fs.readFileSync(rejected, "utf8")), stale);
+  // Not stopped: the next save uploads too, and nothing asked for attention.
+  f.write("Later"); await until(() => seen.length === 3);
+  assert.equal(seen[2].body.characters[0].name, "Later");
+  await until(() => !fs.existsSync(pending));
+  assert.ok(!events.some(e => e.state === "attention"));
+  await session.stop();
+});
+test("a fresh export the site refuses still stops the session, and the next Start exports again instead of resending it", async t => {
+  const f = await fixture(t), events = []; let refuse = true;
+  const { seen, base } = await serve(t, () => refuse ? [400, { ok: false, error: "bad export" }] : [200, { ok: true, id: 1 }]);
+  const options = { ...f, ...inventoryOnly, base, key: "k", interval: 20, report: e => events.push(e) };
+  const first = await createSession(options); t.after(() => first.stop());
+  await until(() => events.some(e => e.state === "attention"));
+  f.write("Newer"); await delay(200);
+  assert.equal(seen.length, 1, "stopped until the next Start");
+  await first.stop();
+  assert.equal(fs.existsSync(f.output + ".pending.json"), false);
+  assert.equal(JSON.parse(fs.readFileSync(f.output + ".rejected.json", "utf8")).characters[0].name, "Original");
+  refuse = false;
+  const second = await createSession(options); t.after(() => second.stop());
+  await until(() => seen.length === 2); await delay(100);
+  assert.equal(seen.length, 2); assert.equal(seen[1].body.characters[0].name, "Newer");
+  await second.stop();
+});

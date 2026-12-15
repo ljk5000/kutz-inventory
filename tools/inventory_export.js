@@ -274,8 +274,11 @@ async function main() {
   if (args.upload && !args.noInventory) {
     try { await outbox.flush(); }
     catch (e) {
-      if (!args.watch) throw e;
+      // A leftover snapshot the site refuses as invalid was set aside (see upload_outbox.js): export afresh.
+      const setAside = Boolean(e && e.setAside === true);
+      if (!args.watch && !setAside) throw e;
       console.error(redact(e && e.message ? e.message : e));
+      if (setAside) console.error("The waiting upload was moved to " + outbox.rejected + "; sending a fresh export.");
     }
   }
   const files = args.input ? [args.input] : findSavedFiles();

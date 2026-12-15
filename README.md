@@ -4,7 +4,7 @@ KutzInventory records your characters' possessions, professions and activity in 
 
 The addon works on its own. Retail and Classic are not supported targets. It has no desktop network access; uploading requires a separate action outside the game.
 
-**Release versions:** KutzInventory **1.25.0** (export 3.17.0) and Companion **0.16.0**. See [release notes](CHANGELOG.md).
+**Release versions:** KutzInventory **1.25.0** (export 3.17.0) and Companion **0.16.1**. See [release notes](CHANGELOG.md).
 
 - [Install the addon](#install-the-addon)
 - [Features and commands](#features-and-commands)
@@ -167,7 +167,7 @@ The raw Lua file, Windows account name, game-folder path and settings file are n
 4. Inventory failures keep a pending snapshot. Network/408/429/server failures retry with delays of 1–60 seconds, never sooner than a `Retry-After`; auction requests are spaced at least 10.5 seconds apart, with bounded `Retry-After` handling. Account-link refusals retry every five minutes and on saves. Rejected keys stop the session's requests until corrected. Each new auction scan is sent once according to local acknowledgement state.
 5. **Pause** stops watching/retries and is remembered. Closing/minimizing Settings keeps the tray app alive; **Exit Companion** stops the worker. A request already received by the service may still complete.
 
-Settings and unencrypted private exports live in `%LOCALAPPDATA%/KutzUI/Companion`: `settings.json`, `inventory.json`, `auction-scans.json`, `inventory.json.pending.json` while unsent, `inventory.json.ack.json`, `inventory.json.auctions-sent.json`, `inventory.json.quest-cache-sent.json` and `inventory.json.gold-ledger-sent.json`. Temporary writes may leave `.tmp` files. A loopback TCP listener on `127.0.0.1` acts only as an exporter lock and immediately closes connections.
+Settings and unencrypted private exports live in `%LOCALAPPDATA%/KutzUI/Companion`: `settings.json`, `inventory.json`, `auction-scans.json`, `inventory.json.pending.json` while unsent, `inventory.json.rejected.json` after the site refused one as invalid, `inventory.json.ack.json`, `inventory.json.auctions-sent.json`, `inventory.json.quest-cache-sent.json` and `inventory.json.gold-ledger-sent.json`. Temporary writes may leave `.tmp` files. A loopback TCP listener on `127.0.0.1` acts only as an exporter lock and immediately closes connections.
 
 With **Remember securely**, `CredentialStore.cs` saves a generic credential for the current Windows user under `KutzUI.Companion/<site-origin>`. The key is passed to the worker through stdin and kept in process memory; it is not written in exports/settings or command-line arguments. Without Remember it lasts for the app session. Credential Manager does not protect against software running as your Windows user.
 

@@ -98,7 +98,12 @@ async function createSession({ game, output, base, key, username = "", companion
   };
   async function run() {
     if (blocked || stopped) return;
-    if (replay) { if (sendInventory) await outbox.flush(); replay = false; }
+    if (replay) {
+      // A leftover snapshot the site refuses as invalid (400/413/422, e.g. one an older Companion built) is set aside by
+      // the outbox; this run then sends a fresh export instead of stopping on it at every Start.
+      if (sendInventory) { try { await outbox.flush(); } catch (error) { if (!(error && error.setAside === true)) throw error; } }
+      replay = false;
+    }
     const files = savedFiles(game);
     if (!files.length) { notify({ state: "watching", message: "Waiting for your first game save. Enable Inventory, then /reload." }); startPlan(); return; }
     const sig = fileSignature(files);
