@@ -12,7 +12,7 @@
 -- 2. Statistics per day (1.21.0): chars[key].statistics stays the newest full list; chars[key].statDays[day][id] is the
 --    value a statistic had when it was seen changed on that day (day = days since 1970, UTC), for the last 30 days.
 --
--- 4. Unlearned recipes' reagents at rest (1.26.0): see Saved.PackReagents below.
+-- 4. Unlearned recipes' reagents at rest (1.25.0): see Saved.PackReagents below.
 
 local ADDON, ns = ...
 
@@ -39,7 +39,7 @@ local function RecipeId(u)
     if type(id) == "number" and id >= 1 and id == math.floor(id) then return id end
 end
 
--- 4. Unlearned recipes' reagents at rest (1.26.0). The shared records in db.recipeBook, and the records a list keeps
+-- 4. Unlearned recipes' reagents at rest (1.25.0). The shared records in db.recipeBook, and the records a list keeps
 --    whole, hold their reagents as one string in place of the list of tables (thousands of small tables on a file with
 --    several crafters): entries joined by \30, each "quantity\31required\31itemID\31currencyID\31name\31alternatives\31slot",
 --    alternatives joined by \29. An empty field was not there; required "1" is true. A list with anything else in it

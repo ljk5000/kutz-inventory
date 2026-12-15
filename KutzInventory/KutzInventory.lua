@@ -1576,7 +1576,7 @@ function handlers.ADDON_LOADED(name)
         local ok, err = pcall(function()
             if ns.Saved.MigrateRecipes(db) > 0 then ns.Saved.Sweep(db) end
             ns.Saved.ShareLearned(db)            -- learned recipes at rest; the logged-in character's are made whole at login
-            ns.Saved.PackReagents(db)            -- unlearned recipes' reagents at rest (a file from before 1.26.0)
+            ns.Saved.PackReagents(db)            -- unlearned recipes' reagents at rest (a file from before 1.25.0)
             for _, c in pairs(db.chars) do ns.Saved.PruneStatDays(c, math.floor(time() / 86400)) end
         end)
         if not ok then db.lastError = "saved shapes: " .. tostring(err) end

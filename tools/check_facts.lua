@@ -752,7 +752,7 @@ do
   print("OK   recipes not learned yet: saved once per account file, each list still exact (differing records spelled out), undone = the original")
 end
 
--- 1.26.0: unlearned recipes' reagents at rest. One string per list where it says exactly what the list says; readers
+-- 1.25.0: unlearned recipes' reagents at rest. One string per list where it says exactly what the list says; readers
 -- get the list of tables; a rescan of the same recipe keeps the packed shared record; undone it is the original.
 do
   local S = fresh().S
